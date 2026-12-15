@@ -1,0 +1,58 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no">
+    <title>jurtgame</title>
+    <style>
+        html, body, canvas {
+            margin: 0;
+            padding: 0;
+            width: 100%;
+            height: 100%;
+            overflow: hidden;
+            position: absolute;
+            background: #1a0618;
+            z-index: 0;
+        }
+        canvas:focus { outline: none; }
+        #loading, #note {
+            position: absolute;
+            z-index: 1;
+            left: 0;
+            right: 0;
+            font: 18px monospace;
+            color: #ffb8e6;
+            text-align: center;
+        }
+        #loading { top: 45%; }
+        #note {
+            display: none;
+            bottom: 0;
+            padding: 8px;
+            background: rgba(60, 0, 40, 0.9);
+        }
+    </style>
+</head>
+<body>
+    <canvas id="glcanvas" tabindex="1" oncontextmenu="return false"></canvas>
+    <div id="loading">loading jurtgame...</div>
+    <div id="note"></div>
+    <script src="gl.js?v=BUILD"></script>
+    <script src="storage.js?v=BUILD"></script>
+    <script src="audio.js?v=BUILD"></script>
+    <script>
+        if (!window.WebAssembly) {
+            document.getElementById("loading").textContent = "This browser cannot run jurtgame (no WebAssembly).";
+        } else {
+            jurtOpenStorage().then(() => {
+                document.getElementById("loading").remove();
+                canvas.focus();
+                // BUILD is replaced by packaging/build-web.sh, so an update is never mixed with
+                // cached files of the last one.
+                load("jurtgame.wasm?v=BUILD");
+            });
+        }
+    </script>
+</body>
+</html>

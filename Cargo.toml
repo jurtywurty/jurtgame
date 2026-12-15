@@ -1,0 +1,31 @@
+[package]
+name = "jurtgame"
+version = "1.0.0"
+edition = "2021"
+license = "GPL-3.0-only"
+
+[dependencies]
+macroquad = { version = "0.4", features = ["audio"] }
+miniz_oxide = "0.8"
+
+[profile.release]
+opt-level = 3
+lto = true
+
+[package.metadata.android]
+# The last part must equal the crate name: the app loads lib<crate name>.so by it.
+package_name = "com.jurtling.jurtgame"
+label = "jurtgame"
+build_targets = ["aarch64-linux-android", "armv7-linux-androideabi"]
+fullscreen = true
+# Android platform to build against (must be installed in the SDK's platforms folder),
+# and the oldest and target Android versions: 26 = Android 8, 30 = Android 11.
+android_version = 30
+min_sdk_version = 26
+target_sdk_version = 30
+
+# miniquad 0.4.11 does not compile for 32-bit Windows; see patches/README.md.
+[patch.crates-io]
+miniquad = { path = "patches/miniquad" }
+# Opens ALSA at run time instead of linking it; see patches/README.md.
+quad-snd = { path = "patches/quad-snd" }

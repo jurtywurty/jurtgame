@@ -1,0 +1,7 @@
+[Desktop Entry]
+Type=Application
+Name=jurtgame
+Comment=A small voxel sandbox game
+Exec=jurtgame
+Terminal=false
+Categories=Game;

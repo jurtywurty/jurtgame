@@ -1,0 +1,32 @@
+# Turns one Linux binary into .deb (Debian, Ubuntu, Mint), .rpm (Fedora, openSUSE, RHEL)
+# and .pkg.tar.zst (Arch, Manjaro, CachyOS). Used by .github/workflows/release.yml.
+# NFPM_ARCH is amd64, 386, arm64 or arm7; nfpm renames it for each format.
+name: jurtgame
+arch: "${NFPM_ARCH}"
+platform: linux
+version: "${VERSION}"
+section: games
+priority: optional
+maintainer: "jurtgame"
+description: |
+  A small voxel sandbox game written in Rust.
+license: "Unspecified"
+contents:
+  - src: ./pkg/jurtgame
+    dst: /usr/bin/jurtgame
+    file_info:
+      mode: 0755
+  - src: ./packaging/jurtgame.desktop
+    dst: /usr/share/applications/jurtgame.desktop
+    file_info:
+      mode: 0644
+# The game loads X11 and OpenGL at runtime. RPM names differ between Fedora and openSUSE,
+# so no RPM dependencies are declared; every desktop install already has them. Sound uses
+# ALSA (libasound, also loaded at runtime): recommended, since without it the game is silent.
+overrides:
+  deb:
+    depends: [libc6, libgl1, libx11-6, libxi6]
+    recommends: [libasound2]
+  archlinux:
+    depends: [glibc, libglvnd, libx11, libxi]
+    recommends: [alsa-lib]
