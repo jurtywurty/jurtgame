@@ -10,6 +10,9 @@ mod light;
 mod liquid;
 mod mesher;
 mod mobs;
+mod conn;
+mod net;
+mod online;
 mod par;
 mod platform;
 mod prof;
@@ -17,14 +20,24 @@ mod rainbow;
 mod render;
 mod save;
 mod settings;
+mod shared;
 mod share;
 mod sound;
 mod sky;
 mod survival;
 mod textures;
 mod world;
+// The server program's own parts, here so their tests run with the game's.
+#[cfg(test)]
+mod crypto;
+#[cfg(test)]
+mod server;
+#[cfg(test)]
+mod webserve;
 
 use macroquad::prelude::*;
+// Shared with the server program, which is built from the same files.
+pub use shared::{break_cube, edit, fill, rebuild, rgb, spawn_point, NoRemesh, Remesh, DEFAULT_HOTBAR, FACES, MAX_QUADS, VERSION};
 use render::{MeshData, Renderer, Scene, Vert, LIT};
 use hand::{Hand, Swing};
 use hax::Hax;
@@ -36,96 +49,14 @@ use rainbow::{draw_line, draw_rectangle, draw_rectangle_lines, draw_text};
 use settings::{Bridge, FpsLimit, Settings};
 use world::{Block, World, WorldType, CHUNK, EYE, H};
 
-/// Shown on the main menu and in the debug overlay; set in Cargo.toml.
-const VERSION: &str = env!("CARGO_PKG_VERSION");
 /// PC builds use mouse and keyboard; Android keeps the touch controls.
 const PC: bool = !cfg!(target_os = "android");
 /// Phones and browsers close the game their own way.
 const HAS_QUIT: bool = !cfg!(any(target_os = "android", target_arch = "wasm32"));
 /// Radians the camera turns per pixel of mouse movement.
 const MOUSE_SENS: f32 = 0.0025;
-/// Keeps vertex numbers within u16 range.
-const MAX_QUADS: usize = 16_000;
-const DEFAULT_HOTBAR: [Item; 6] = [
-    Item::Block(Block::Grass),
-    Item::Block(Block::Dirt),
-    Item::Block(Block::Stone),
-    Item::Block(Block::Wood),
-    Item::Tool(Tool::Pickaxe),
-    Item::Tool(Tool::Drill),
-];
 const INV_COLS: usize = 12;
 
-fn rgb(b: Block, face: usize) -> (u8, u8, u8) {
-    use Block::*;
-    match (b, face) {
-        (Grass, 2) => (95, 170, 60),
-        (Grass | Dirt, _) => (134, 96, 67),
-        (Stone, _) => (128, 128, 132),
-        (Wood, 2 | 3) => (168, 136, 84),
-        (Wood, _) => (110, 84, 48),
-        (Leaves, _) => (56, 120, 44),
-        (Sand, _) => (218, 206, 150),
-        (Cobble, _) => (98, 98, 102),
-        (Planks, _) => (178, 142, 88),
-        (Bricks, _) => (150, 82, 68),
-        (Gravel, _) => (138, 132, 128),
-        (Sandstone, _) => (200, 184, 128),
-        (Snow, _) => (242, 246, 250),
-        (CoalOre, _) => (58, 58, 62),
-        (IronOre, _) => (166, 132, 108),
-        (Gold, _) => (244, 202, 58),
-        (Diamond, _) => (94, 216, 212),
-        (Obsidian, _) => (26, 18, 44),
-        (Bedrock, _) => (54, 54, 56),
-        (Clay, _) => (158, 166, 184),
-        (WhiteWool, _) => (232, 232, 232),
-        (RedWool, _) => (176, 46, 38),
-        (OrangeWool, _) => (216, 126, 44),
-        (YellowWool, _) => (230, 200, 50),
-        (LimeWool, _) => (126, 200, 24),
-        (BlueWool, _) => (50, 62, 170),
-        (PurpleWool, _) => (130, 50, 170),
-        (PinkWool, _) => (240, 140, 170),
-        (BlackWool, _) => (28, 28, 32),
-        (CraftingTable, 2) => (160, 120, 72),
-        (CraftingTable, _) => (150, 110, 64),
-        (Furnace, 2 | 3) => (120, 120, 124),
-        (Furnace, _) => (104, 104, 108),
-        (Chest, _) => (164, 116, 56),
-        (Glass, _) => (210, 236, 244),
-        (GoldOre, _) => (238, 200, 64),
-        (DiamondOre, _) => (110, 226, 222),
-        (Farmland, 2) => (96, 64, 40),
-        (Farmland, _) => (134, 96, 67),
-        (Sapling, _) => (70, 140, 50),
-        (WheatYoung, _) => (90, 170, 60),
-        (WheatGrowing, _) => (150, 180, 60),
-        (Wheat, _) => (214, 186, 80),
-        (RedFlower, _) => (210, 40, 40),
-        (YellowFlower, _) => (240, 214, 40),
-        (Mushroom, _) => (150, 110, 80),
-        (Air, _) => (0, 0, 0),
-        _ if b.torch().is_some() => (250, 200, 90),
-        _ if b.ladder().is_some() => (140, 102, 54),
-        _ if b.door().is_some() => (160, 116, 62),
-        _ if b.sign().is_some() => (190, 150, 92),
-        _ => match b.liquid() {
-            Some((world::Liquid::Water, _)) => (44, 92, 220),
-            _ => (240, 110, 20),
-        },
-    }
-}
-
-/// Faces in order -x, +x, +y, -y, -z, +z: neighbour offset, light level, corners.
-const FACES: [([i32; 3], f32, [[f32; 3]; 4]); 6] = [
-    ([-1, 0, 0], 0.7, [[0., 0., 0.], [0., 0., 1.], [0., 1., 1.], [0., 1., 0.]]),
-    ([1, 0, 0], 0.7, [[1., 0., 0.], [1., 1., 0.], [1., 1., 1.], [1., 0., 1.]]),
-    ([0, 1, 0], 1.0, [[0., 1., 0.], [0., 1., 1.], [1., 1., 1.], [1., 1., 0.]]),
-    ([0, -1, 0], 0.5, [[0., 0., 0.], [1., 0., 0.], [1., 0., 1.], [0., 0., 1.]]),
-    ([0, 0, -1], 0.85, [[0., 0., 0.], [0., 1., 0.], [1., 1., 0.], [1., 0., 0.]]),
-    ([0, 0, 1], 0.85, [[0., 0., 1.], [1., 0., 1.], [1., 1., 1.], [0., 1., 1.]]),
-];
 
 struct Buttons {
     jump: Rect,
@@ -149,6 +80,11 @@ fn layout() -> Buttons {
         slots: std::array::from_fn(|i| Rect::new(left + i as f32 * slot, sh - slot - 8.0, slot, slot)),
         pause: Rect::new(sw - sh * 0.34, sh * 0.03, sh * 0.3, sh * 0.1),
     }
+}
+
+/// The CHAT button of online games on phones, left of PAUSE.
+fn chat_button(ui: &Buttons) -> Rect {
+    Rect::new(ui.pause.x - ui.pause.w * 0.75, ui.pause.y, ui.pause.w * 0.65, ui.pause.h)
 }
 
 /// One cell per block in `Block::ALL`, laid out as a grid in the middle of the screen.
@@ -254,61 +190,10 @@ fn label(text: &str, cx: f32, baseline: f32, size: f32, max_w: f32) {
     draw_text(text, x, baseline, size, WHITE);
 }
 
-/// Remeshes every chunk touched by the given cells, plus the ones their light reaches, on
-/// the worker threads; see `Renderer::rebuild`.
-fn rebuild(world: &World, renderer: &mut Renderer, cells: &[[i32; 3]]) {
-    let mut dirty = std::collections::BTreeSet::new();
-    for [x, _, z] in cells {
-        // Light reaches 15 blocks, so chunks that close may look different too.
-        let r = light::MAX as i32;
-        for dx in [-r, 0, r] {
-            for dz in [-r, 0, r] {
-                if let Some(i) = world.chunk_index((x + dx).div_euclid(CHUNK), (z + dz).div_euclid(CHUNK)) {
-                    dirty.insert(i);
-                }
-            }
-        }
+impl Remesh for Renderer {
+    fn remesh(&mut self, chunks: &[usize]) {
+        self.rebuild(chunks);
     }
-    let dirty: Vec<usize> = dirty.into_iter().collect();
-    renderer.rebuild(&dirty);
-}
-
-/// Changes one block and rebuilds the affected chunk meshes. A block that would trap the
-/// player inside it is refused.
-fn edit(world: &mut World, renderer: &mut Renderer, [x, y, z]: [i32; 3], new: Block, player: [f32; 3]) {
-    let old = world.get(x, y, z);
-    if !world.set(x, y, z, new) {
-        return;
-    }
-    if new != Block::Air && world.collides(player) {
-        world.set(x, y, z, old);
-        return;
-    }
-    rebuild(world, renderer, &[[x, y, z]]);
-}
-
-/// Puts `block` into every empty cell of the list, then rebuilds the touched chunks.
-fn fill(world: &mut World, renderer: &mut Renderer, cells: &[[i32; 3]], block: Block) {
-    let placed: Vec<[i32; 3]> =
-        cells.iter().copied().filter(|c| world.get(c[0], c[1], c[2]) == Block::Air && world.set(c[0], c[1], c[2], block)).collect();
-    rebuild(world, renderer, &placed);
-}
-
-/// Breaks a cube of blocks of the given radius around `centre`. Bedrock stays.
-fn break_cube(world: &mut World, renderer: &mut Renderer, centre: [i32; 3], radius: i32) {
-    let mut cells = vec![];
-    for dx in -radius..=radius {
-        for dy in -radius..=radius {
-            for dz in -radius..=radius {
-                let c = [centre[0] + dx, centre[1] + dy, centre[2] + dz];
-                let b = world.get(c[0], c[1], c[2]);
-                if b != Block::Air && b != Block::Bedrock && world.set(c[0], c[1], c[2], Block::Air) {
-                    cells.push(c);
-                }
-            }
-        }
-    }
-    rebuild(world, renderer, &cells);
 }
 
 /// An item's icon in `r`: a block's texture as a square in the middle, a tool's colour
@@ -445,6 +330,10 @@ enum Mode { Menu, Play, Dash }
 #[derive(PartialEq, Clone, Copy)]
 enum Page {
     Main,
+    /// Name, server address and passwords, for joining.
+    Multiplayer,
+    /// Connecting to a server and receiving its world.
+    Joining,
     Worlds,
     Settings,
     /// Size and type picker for a new world in this slot.
@@ -457,26 +346,6 @@ enum Page {
 fn new_seed() -> u32 {
     macroquad::rand::srand((macroquad::miniquad::date::now() * 1000.0) as u64);
     macroquad::rand::rand()
-}
-
-/// Standing room on the ground nearest the middle of the world, searched in growing squares.
-fn spawn_point(world: &World) -> [f32; 3] {
-    let (cx, cz) = (world.width() / 2, world.depth() / 2);
-    for r in 0..world.width().max(world.depth()) / 2 {
-        for dx in -r..=r {
-            for dz in -r..=r {
-                if dx.abs() != r && dz.abs() != r {
-                    continue;
-                }
-                let (x, z) = (cx + dx, cz + dz);
-                let top = world.height(x, z);
-                if top >= 0 && top + 3 < H && world.get(x, top, z) != Block::Leaves && world.get(x, top, z).liquid().is_none() {
-                    return [x as f32 + 0.5, top as f32 + 1.5, z as f32 + 0.5];
-                }
-            }
-        }
-    }
-    [cx as f32 + 0.5, H as f32 * 0.5, cz as f32 + 0.5]
 }
 
 /// "SMALL", "MEDIUM", "LARGE", or the size in blocks for other worlds (the original 96).
@@ -512,6 +381,11 @@ fn chunks_near(world: &World, centre: Vec2, radius: f32) -> Vec<(f32, usize)> {
 fn new_world_rows() -> Vec<Rect> {
     let rows = menu_rows(6, 0.2);
     vec![rows[0], rows[1], rows[2], rows[3], rows[5]]
+}
+
+/// The MULTIPLAYER screen: name, address, your password, the server's password, join, back.
+fn multiplayer_rows() -> Vec<Rect> {
+    menu_rows(6, 0.2)
 }
 
 /// Hax tabs on offer: in survival only the looks of the held item and the HUD.
@@ -928,8 +802,11 @@ mod tests {
     }
 }
 
-#[macroquad::main(conf)]
-async fn main() {
+fn main() {
+    macroquad::Window::from_config(conf(), amain());
+}
+
+async fn amain() {
     // A browser's console would only say "panic" without the message.
     #[cfg(target_arch = "wasm32")]
     std::panic::set_hook(Box::new(|info| {
@@ -942,6 +819,9 @@ async fn main() {
     let mut renderer = Renderer::new(world.chunks().len());
     let mut shot_frames = 0u32;
     let mut settings = save::read_settings().map(|t| Settings::from_text(&t)).unwrap_or_default();
+    if settings.player_name.is_empty() {
+        settings.player_name = format!("Player{}", new_seed() % 1000);
+    }
     // What is in the settings file, so it is only written when something changed.
     let mut saved_settings = settings.to_text();
     let mut hax = Hax::default();
@@ -1017,6 +897,19 @@ async fn main() {
     let mut prof = prof::Prof::new();
     // The soak test: seconds left, and its own clock for the autopilot.
     let mut soak: Option<(f32, f32)> = None;
+    // Online play: the server being played on, the field being typed into on the
+    // MULTIPLAYER screen, the player's password for their name and the server's own
+    // password (neither is ever saved), and what joining is doing.
+    let mut online: Option<online::Online> = None;
+    let mut field: Option<usize> = None;
+    let mut name_password = String::new();
+    let mut server_password = String::new();
+    let mut joining_status: (String, Option<f32>) = (String::new(), None);
+    // A browser game opened from a server's own page knows which server that is.
+    #[cfg(target_arch = "wasm32")]
+    if settings.server_address.is_empty() {
+        settings.server_address = conn::page_address();
+    }
 
     macro_rules! player {
         () => {
@@ -1057,7 +950,8 @@ async fn main() {
             }
         };
     }
-    // Makes `$w` the world being played, in slot `$s`, with the player as in `$p`.
+    // Makes `$w` the world being played, in slot `$s` (`None`: not saved here, as online),
+    // with the player as in `$p`.
     macro_rules! enter_world {
         ($s:expr, $w:expr, $p:expr) => {{
             let loaded: save::Player = $p;
@@ -1076,7 +970,7 @@ async fn main() {
             on_ground = false;
             hand = Hand::default();
             last_held = None;
-            slot = Some($s);
+            slot = $s;
             (paused, inventory_open, hax.open, settings.open) = (false, false, false, false);
             mode = Mode::Play;
             touch = Controls::default();
@@ -1115,7 +1009,8 @@ async fn main() {
         }
         // Everything holds still while a menu is open.
         let editing = game.sign_edit.is_some();
-        let frozen = paused || settings.open || hax.open || inventory_open || game.dead || editing;
+        let chatting = online.as_ref().is_some_and(|o| o.typing.is_some());
+        let frozen = paused || settings.open || hax.open || inventory_open || game.dead || editing || chatting;
         let dt = if frozen { 0.0 } else { get_frame_time().min(0.05) * hax.time_scale() };
         let ui = layout();
         if mode != Mode::Play {
@@ -1161,6 +1056,17 @@ async fn main() {
             // Dev hook for testing menus without a mouse: JURTGAME_TAPS="frame:x:y,..." taps at
             // (x, y), fractions of the screen, on those menu frames.
             menu_frames += 1;
+            // Dev hook for testing online play without typing: JURTGAME_JOIN=address joins
+            // that server at once, as JURTGAME_NAME; JURTGAME_CHAT says something once in.
+            if menu_frames == 2 && online.is_none() {
+                if let Ok(address) = std::env::var("JURTGAME_JOIN") {
+                    if let Some(n) = std::env::var("JURTGAME_NAME").ok().filter(|n| net::valid_name(n)) {
+                        settings.player_name = n;
+                    }
+                    online = Some(online::Online::connect(&settings.player_name, &address, "", &std::env::var("JURTGAME_PASSWORD").unwrap_or_default()));
+                    page = Page::Joining;
+                }
+            }
             if let Ok(taps) = std::env::var("JURTGAME_TAPS") {
                 for t in taps.split(',') {
                     let v: Vec<f32> = t.split(':').filter_map(|n| n.parse().ok()).collect();
@@ -1195,7 +1101,7 @@ async fn main() {
                 let o = opening.take().unwrap();
                 match o.task.join() {
                     Some(Ok((w, pl))) => {
-                        enter_world!(o.slot, w, pl);
+                        enter_world!(Some(o.slot), w, pl);
                         if o.created {
                             save_now!();
                         }
@@ -1204,8 +1110,69 @@ async fn main() {
                     None => toast = ("SOMETHING WENT WRONG".to_string(), 3.0),
                 }
             }
+            // Typing into a field of the MULTIPLAYER screen; Tab moves on, Enter joins.
+            let mut join_now = false;
+            match field.filter(|_| page == Page::Multiplayer) {
+                Some(f) => {
+                    let text = match f {
+                        0 => &mut settings.player_name,
+                        1 => &mut settings.server_address,
+                        2 => &mut name_password,
+                        _ => &mut server_password,
+                    };
+                    let max = [net::NAME_MAX, 64, 64, 32][f];
+                    while let Some(c) = get_char_pressed() {
+                        let ok = if f == 0 { c.is_ascii_alphanumeric() || c == '_' } else { c.is_ascii_graphic() };
+                        if ok && text.len() < max {
+                            text.push(c);
+                        }
+                    }
+                    if is_key_pressed(KeyCode::Backspace) {
+                        text.pop();
+                    }
+                    if is_key_pressed(KeyCode::Tab) {
+                        field = Some((f + 1) % 4);
+                    }
+                    if is_key_pressed(KeyCode::Enter) || is_key_pressed(KeyCode::KpEnter) {
+                        field = None;
+                        join_now = f > 0;
+                    }
+                    if is_key_pressed(KeyCode::Escape) {
+                        field = None;
+                    }
+                    if field.is_none() && keyboard {
+                        keyboard = false;
+                        macroquad::miniquad::window::show_keyboard(false);
+                    }
+                }
+                None => while get_char_pressed().is_some() {},
+            }
+            // Joining: connecting, then the world arriving.
+            if page == Page::Joining {
+                let step = match &mut online {
+                    Some(o) => o.joining(),
+                    None => online::Joining::Failed("NOT CONNECTED".into()),
+                };
+                match step {
+                    online::Joining::Wait(text, progress) => joining_status = (text, progress),
+                    online::Joining::Ready(b) => {
+                        let (w, pl) = *b;
+                        // Nothing is saved here: the server keeps the world and the player.
+                        enter_world!(None, w, pl);
+                        if let Some(o) = &mut online {
+                            o.enter(&mut game);
+                        }
+                        page = Page::Multiplayer;
+                    }
+                    online::Joining::Failed(why) => {
+                        online = None;
+                        toast = (why, 5.0);
+                        page = Page::Multiplayer;
+                    }
+                }
+            }
             let hit = |r: &Rect| tap.map_or(false, |p| r.contains(p));
-            let rows = menu_rows(if HAS_QUIT { 4 } else { 3 }, 0.36);
+            let rows = menu_rows(if HAS_QUIT { 5 } else { 4 }, 0.33);
             match page {
                 Page::Main => {
                     if hit(&rows[0]) {
@@ -1213,11 +1180,14 @@ async fn main() {
                         slots_meta = refresh_slots();
                         confirm_delete = None;
                     } else if hit(&rows[1]) {
+                        page = Page::Multiplayer;
+                        field = None;
+                    } else if hit(&rows[2]) {
                         dash.restart();
                         mode = Mode::Dash;
-                    } else if hit(&rows[2]) {
+                    } else if hit(&rows[3]) {
                         page = Page::Settings;
-                    } else if rows.len() > 3 && hit(&rows[3]) {
+                    } else if rows.len() > 4 && hit(&rows[4]) {
                         finish_save!(true);
                         macroquad::miniquad::window::order_quit();
                     }
@@ -1345,6 +1315,39 @@ async fn main() {
                         page = Page::Worlds;
                     }
                 }
+                Page::Multiplayer => {
+                    let r = multiplayer_rows();
+                    if let Some(p) = tap {
+                        field = (0..4).find(|i| r[*i].contains(p));
+                        if field.is_some() && !keyboard {
+                            keyboard = true;
+                            macroquad::miniquad::window::show_keyboard(true);
+                        }
+                        if r[4].contains(p) {
+                            join_now = true;
+                        } else if r[5].contains(p) {
+                            page = Page::Main;
+                        }
+                    }
+                    if join_now {
+                        if !net::valid_name(&settings.player_name) {
+                            toast = ("NAMES ARE 1 TO 16 LETTERS, DIGITS OR _".into(), 4.0);
+                        } else if settings.server_address.trim().is_empty() {
+                            toast = ("TYPE THE SERVER'S ADDRESS FIRST".into(), 3.0);
+                            field = Some(1);
+                        } else {
+                            online = Some(online::Online::connect(&settings.player_name, &settings.server_address, &server_password, &name_password));
+                            joining_status = (String::new(), None);
+                            page = Page::Joining;
+                        }
+                    }
+                }
+                Page::Joining => {
+                    if hit(&menu_rows(6, 0.2)[5]) {
+                        online = None;
+                        page = Page::Multiplayer;
+                    }
+                }
             }
             // Background: the middle of the world seen from a slow orbit.
             let t = get_time() as f32 * 0.07;
@@ -1385,7 +1388,7 @@ async fn main() {
             // For checking how the world looks without a person at the screen:
             // JURTGAME_SHOT=file.png saves the title screen's world (without the menu) once it
             // has loaded, then quits. JURTGAME_TIME=0.3 sets the time of day for it.
-            if let Ok(path) = std::env::var("JURTGAME_SHOT") {
+            if let (Ok(path), None) = (std::env::var("JURTGAME_SHOT"), std::env::var_os("JURTGAME_JOIN")) {
                 if let Some(t) = std::env::var("JURTGAME_TIME").ok().and_then(|t| t.parse().ok()) {
                     settings.time = t;
                 }
@@ -1405,7 +1408,7 @@ async fn main() {
                         hb[4] = Item::Block(Block::Lava);
                         hb[5] = Item::Tool(Tool::Hammer);
                         let pl = save::Player { pos: spawn, yaw: 0.0, pitch: -0.5, time: 0.45, hotbar: hb, selected: 0, survival: SurvivalSave::new(GameMode::Creative, spawn) };
-                        enter_world!(save::SLOTS - 1, w, pl);
+                        enter_world!(Some(save::SLOTS - 1), w, pl);
                         soak = Some((secs, 0.0));
                         next_frame().await;
                         continue;
@@ -1429,7 +1432,7 @@ async fn main() {
                         demo_build(&mut w, ground, &mut build);
                     }
                     let pl = save::Player { pos: spawn, yaw: 0.6, pitch: -0.25, time: settings.time, hotbar: DEFAULT_HOTBAR, selected: 1, survival: build };
-                    enter_world!(0, w, pl);
+                    enter_world!(Some(0), w, pl);
                     slot = None;
                     if built {
                         // Entering a world settles its liquids; this one flows down its step.
@@ -1476,7 +1479,7 @@ async fn main() {
                     label(&format!("v{VERSION}"), sw - sh * 0.13, sh * 0.975, sh * 0.04, sh * 0.24);
                     label("made by jurtling", sw / 2.0, sh * 0.925, sh * 0.04, sh * 0.8);
                     label("original by velvet", sw / 2.0, sh * 0.975, sh * 0.035, sh * 0.8);
-                    let names = ["PLAY", "GEOMETRY DASH", "SETTINGS", "QUIT"];
+                    let names = ["PLAY", "MULTIPLAYER", "GEOMETRY DASH", "SETTINGS", "QUIT"];
                     for (r, name) in rows.iter().zip(names) {
                         velvet_button(*r, name);
                     }
@@ -1538,6 +1541,40 @@ async fn main() {
                     velvet_button(r[3], "CREATE WORLD");
                     velvet_button(r[4], "BACK");
                 }
+                Page::Multiplayer => {
+                    label("MULTIPLAYER", sw / 2.0, sh * 0.15, sh * 0.09, sw * 0.9);
+                    let r = multiplayer_rows();
+                    let blink = if (get_time() * 2.0) as i64 % 2 == 0 { "_" } else { " " };
+                    let (mine, theirs) = ("*".repeat(name_password.len()), "*".repeat(server_password.len()));
+                    let values = [settings.player_name.as_str(), settings.server_address.as_str(), mine.as_str(), theirs.as_str()];
+                    for (i, name) in ["NAME", "SERVER ADDRESS", "YOUR PASSWORD", "SERVER PASSWORD"].iter().enumerate() {
+                        let typing = field == Some(i);
+                        let shown = if values[i].is_empty() && !typing {
+                            if i >= 2 { "(NONE)" } else { "(TAP TO TYPE)" }
+                        } else {
+                            values[i]
+                        };
+                        velvet_button(r[i], &format!("{name}: {shown}{}", if typing { blink } else { "" }));
+                        if typing {
+                            draw_rectangle_lines(r[i].x - 3.0, r[i].y - 3.0, r[i].w + 6.0, r[i].h + 6.0, 3.0, WHITE);
+                        }
+                    }
+                    velvet_button(r[4], "JOIN");
+                    velvet_button(r[5], "BACK");
+                    label("ADDRESSES LOOK LIKE 192.168.1.20 OR play.example.com:27615", sw / 2.0, sh * 0.915, sh * 0.032, sw * 0.95);
+                    label("YOUR PASSWORD LOCKS YOUR NAME ON THAT SERVER: THE FIRST TIME SETS IT", sw / 2.0, sh * 0.96, sh * 0.032, sw * 0.95);
+                }
+                Page::Joining => {
+                    label("JOINING", sw / 2.0, sh * 0.2, sh * 0.09, sw * 0.9);
+                    label(&joining_status.0, sw / 2.0, sh * 0.42, sh * 0.05, sw * 0.9);
+                    if let Some(p) = joining_status.1 {
+                        let bar = Rect::new(sw / 2.0 - sh * 0.4, sh * 0.5, sh * 0.8, sh * 0.04);
+                        draw_rectangle(bar.x, bar.y, bar.w, bar.h, Color::new(0.0, 0.0, 0.0, 0.5));
+                        draw_rectangle(bar.x, bar.y, bar.w * p.clamp(0.0, 1.0), bar.h, Color::new(1.0, 0.45, 0.8, 0.95));
+                        draw_rectangle_lines(bar.x, bar.y, bar.w, bar.h, 2.0, WHITE);
+                    }
+                    velvet_button(menu_rows(6, 0.2)[5], "CANCEL");
+                }
             }
             if let Some(o) = &opening {
                 draw_rectangle(0.0, 0.0, sw, sh, Color::new(0.0, 0.0, 0.0, 0.7));
@@ -1567,6 +1604,46 @@ async fn main() {
             set_cursor_grab(true);
         }
         was_locked = locked;
+        // Online: what the server sent since the last frame.
+        let mut ended = None;
+        if let Some(o) = &mut online {
+            for e in o.poll(&mut world, &mut renderer, &mut game, Vec3::from(pos)) {
+                match e {
+                    online::Event::Teleport(p) => {
+                        pos = p.to_array();
+                        (fall, on_ground) = (0.0, false);
+                        game.riding = None;
+                    }
+                    online::Event::Mode(m) => {
+                        game.mode = m;
+                        if game.survival() {
+                            hax.survival_reset();
+                        }
+                        game.dead = false;
+                        toast = (format!("{} MODE", m.name()), 2.5);
+                    }
+                    online::Event::Ended(why) => ended = Some(why),
+                }
+            }
+            if let Some(t) = o.time.take() {
+                settings.time = t;
+            }
+            if shot_frames == 120 {
+                if let Ok(text) = std::env::var("JURTGAME_CHAT") {
+                    o.send_chat(&text);
+                }
+            }
+        }
+        if let Some(why) = ended {
+            online = None;
+            (paused, inventory_open, hax.open, settings.open) = (false, false, false, false);
+            game.sign_edit = None;
+            mode = Mode::Menu;
+            page = Page::Multiplayer;
+            toast = (why, 6.0);
+            next_frame().await;
+            continue;
+        }
         let cells = inventory_cells();
         if slot.is_some() {
             autosave += dt;
@@ -1585,7 +1662,7 @@ async fn main() {
         let input = controls::Input { mouse: grabbed && !swallow };
         let binds = settings.binds;
         // A bound action, unless the keys are busy elsewhere (binding, writing a sign).
-        let keys_free = !swallow && !editing;
+        let keys_free = !swallow && !editing && !chatting;
         let down = |a: controls::Action| keys_free && binds.down(a, &input);
         let pressed = |a: controls::Action| keys_free && binds.pressed(a, &input);
         let mut events = touches();
@@ -1625,6 +1702,28 @@ async fn main() {
                 }
             }
             events.clear();
+        } else if let Some(o) = online.as_mut().filter(|o| o.typing.is_some()) {
+            // Chat: typed letters go on the line, Enter sends it, Escape gives up.
+            if !keyboard {
+                keyboard = true;
+                macroquad::miniquad::window::show_keyboard(true);
+            }
+            let line = o.typing.as_mut().unwrap();
+            while let Some(c) = get_char_pressed() {
+                if (c.is_ascii_graphic() || c == ' ') && line.len() < net::CHAT_MAX {
+                    line.push(c);
+                }
+            }
+            if is_key_pressed(KeyCode::Backspace) {
+                line.pop();
+            }
+            if is_key_pressed(KeyCode::Enter) || is_key_pressed(KeyCode::KpEnter) {
+                let line = o.typing.take().unwrap_or_default();
+                o.send_chat(&line);
+            } else if is_key_pressed(KeyCode::Escape) {
+                o.typing = None;
+            }
+            events.clear();
         } else {
             // Letters typed while playing are not kept for the next sign.
             while get_char_pressed().is_some() {}
@@ -1660,6 +1759,9 @@ async fn main() {
                     }
                     if quit.contains(p) {
                         save_now!();
+                        if let Some(mut o) = online.take() {
+                            o.leave(Some(player!()));
+                        }
                         mode = Mode::Menu;
                         page = Page::Main;
                         splash = pick_splash();
@@ -1670,6 +1772,13 @@ async fn main() {
             // Menus over the game click when tapped (item screens click in their own code).
             if began && (paused || settings.open || hax.open || inventory_open && !game.survival() || ui.pause.contains(p)) {
                 sound::emit(sound::Sfx::Click, None);
+            }
+            // Phones: the CHAT button beside PAUSE opens the chat.
+            if began && !PC && !paused && !settings.open && !inventory_open && !hax.open && chat_button(&ui).contains(p) {
+                if let Some(o) = &mut online {
+                    o.typing = Some(String::new());
+                    break;
+                }
             }
             if began && !paused && !settings.open && !inventory_open && !hax.open && ui.pause.contains(p) {
                 paused = true;
@@ -1690,12 +1799,22 @@ async fn main() {
                                 }
                             }
                             3 => (paused, settings.open) = (false, true),
+                            4 if online.is_some() => {
+                                paused = false;
+                                if let Some(o) = &mut online {
+                                    o.typing = Some(String::new());
+                                }
+                            }
                             4 => save_now!(),
                             _ => {
                                 save_now!();
                                 paused = false;
                                 mode = Mode::Menu;
                                 page = Page::Main;
+                                if let Some(mut o) = online.take() {
+                                    o.leave(Some(player!()));
+                                    page = Page::Multiplayer;
+                                }
                                 splash = pick_splash();
                             }
                         }
@@ -1945,10 +2064,16 @@ async fn main() {
         if pressed(A::Settings) {
             settings.open = !settings.open;
         }
+        if let (true, Some(o)) = (pressed(A::Chat) && !frozen, online.as_mut()) {
+            o.typing = Some(String::new());
+            // The key that opened it is not the first letter.
+            while get_char_pressed().is_some() {}
+        }
         if pressed(A::Debug) {
             settings.debug = !settings.debug;
         }
-        set_grab(&mut grabbed, PC && mode == Mode::Play && !(paused || settings.open || hax.open || inventory_open || game.dead || game.sign_edit.is_some()));
+        let chatting = online.as_ref().is_some_and(|o| o.typing.is_some());
+        set_grab(&mut grabbed, PC && mode == Mode::Play && !(paused || settings.open || hax.open || inventory_open || game.dead || game.sign_edit.is_some() || chatting));
 
         prof.mark("input");
         // Time of day
@@ -2113,7 +2238,10 @@ async fn main() {
         if !frozen {
             game.track_fall(pos[1], on_ground, hax.fly || hax.noclip || soft);
             prof.mark("physics");
-            game.flow(&mut world, &mut renderer, dt);
+            // Online, the server runs the water, the lava and the crops.
+            if online.is_none() {
+                game.flow(&mut world, &mut renderer, dt);
+            }
             prof.mark("flow");
             // Lava nearby pops now and then: a few random cells around the player each frame
             // (about 360 a second), so a bigger pool pops more often.
@@ -2171,6 +2299,11 @@ async fn main() {
         // An animal or monster in front of the block under the crosshair is hit instead.
         let block_dist = hit.as_ref().map(|h| (vec3(h.block[0] as f32, h.block[1] as f32, h.block[2] as f32) + Vec3::splat(0.5) - eye).length() - 0.5);
         let mob_hit = game.mobs.ray(eye, look, reach).filter(|(_, t)| block_dist.map_or(true, |d| *t < d));
+        // Online, other players can be hit too, if nothing is in front of them.
+        let player_hit = online
+            .as_ref()
+            .and_then(|o| o.player_ray(eye, look, reach.min(gameplay::REACH)))
+            .filter(|(_, t)| block_dist.map_or(true, |d| *t < d) && mob_hit.map_or(true, |(_, m)| *t < m));
         let boat_hit = game
             .boat_ray(eye, look, reach)
             .filter(|(_, t)| block_dist.map_or(true, |d| *t < d) && mob_hit.map_or(true, |(_, m)| *t < m))
@@ -2217,6 +2350,11 @@ async fn main() {
             hand.swing(Swing::Place);
             game.riding = Some(i);
             toast = (format!("{} TO GET OUT", binds.get(A::Sneak).label()), 2.5);
+        } else if let (true, Some((id, _)), Some(o)) = (brk && !frozen, player_hit, &online) {
+            hand.swing(Swing::Break);
+            sound::emit(sound::Sfx::Swing, None);
+            o.hit_player(id, if game.survival() { survival::attack_damage(held) } else { 0.0 });
+            game.mining = None;
         } else if let (true, Some((i, _))) = (brk && !frozen, mob_hit) {
             hand.swing(Swing::Break);
             game.attack(i, selected, eye);
@@ -2279,7 +2417,22 @@ async fn main() {
         // Creatures, furnaces and crops.
         let furnace_dt = if paused || settings.open || hax.open || game.dead { 0.0 } else { get_frame_time().min(0.05) };
         game.update(&world, pos, dt, furnace_dt, sky.sun.y < -0.05, sky.sun.y > 0.15, &|c| renderer.light_at(c[0], c[1], c[2]));
-        game.grow(&mut world, &mut renderer, dt, pos);
+        if let Some(o) = &mut online {
+            let state = net::State {
+                pos: Vec3::from(pos),
+                yaw,
+                pitch,
+                stride: 0.0,
+                held: held.filter(|_| !game.dead),
+                hurt: game.hurt > 0.0,
+                dead: game.dead,
+                boat: game.riding.and_then(|i| game.boats.get(i)).map(|b| (b.id, b.pos, b.yaw)),
+            };
+            let (hb, sel) = (hotbar, selected);
+            o.after(&mut world, &mut game, |g| save::Player { pos, yaw, pitch, time: 0.0, hotbar: hb, selected: sel, survival: g.to_save() }, state, dt);
+        } else {
+            game.grow(&mut world, &mut renderer, dt, pos);
+        }
         if game.dead {
             inventory_open = false;
         }
@@ -2339,6 +2492,9 @@ async fn main() {
             props: {
                 let mut props = game.mobs.props(eye, settings.view, (get_time() % 3600.0) as f32);
                 props.extend(game.boat_props(eye, settings.view));
+                if let Some(o) = &online {
+                    props.extend(o.props(eye));
+                }
                 for p in &mut props {
                     let (s, b) = renderer.light_at(p.cell[0], p.cell[1], p.cell[2]);
                     p.light = [s as f32 / 15.0, b as f32 / 15.0];
@@ -2371,6 +2527,9 @@ async fn main() {
             draw_texture_ex(&t.texture, 0.0, 0.0, WHITE, params);
         }
         draw_sign_text(&world, &game, mvp, eye, screen);
+        if let Some(o) = &online {
+            o.draw_names(&world, mvp, eye, screen);
+        }
 
         // HUD
         let (mx, my) = (screen_width() / 2.0, screen_height() / 2.0);
@@ -2539,7 +2698,13 @@ async fn main() {
             if let Some(s) = slot {
                 label(&format!("SLOT {}  SEED {seed}", s + 1), mx, screen.y * 0.165, screen.y * 0.035, screen.x * 0.8);
             }
-            let names = ["RESUME", if game.survival() { "INVENTORY" } else { "BLOCKS" }, "HAX", "SETTINGS", "SAVE GAME", "SAVE AND QUIT TO MENU"];
+            let online_names = online.as_ref().map(|o| {
+                let server = o.welcome.as_ref().map_or(String::new(), |w| w.server.to_uppercase());
+                label(&format!("ONLINE: {server}"), mx, screen.y * 0.165, screen.y * 0.035, screen.x * 0.8);
+                ["CHAT", "LEAVE SERVER"]
+            });
+            let [save_name, quit_name] = online_names.unwrap_or(["SAVE GAME", "SAVE AND QUIT TO MENU"]);
+            let names = ["RESUME", if game.survival() { "INVENTORY" } else { "BLOCKS" }, "HAX", "SETTINGS", save_name, quit_name];
             for (r, name) in menu_rows(6, 0.2).iter().zip(names) {
                 velvet_button(*r, name);
             }
@@ -2556,7 +2721,13 @@ async fn main() {
             gameplay::draw_death();
         }
         game.draw_sign_editor(get_time());
-        if let (Ok(path), Ok(_)) = (std::env::var("JURTGAME_SHOT"), std::env::var("JURTGAME_SCENE")) {
+        if let Some(o) = &online {
+            o.draw_chat(screen);
+            if !PC && !(paused || inventory_open || game.dead || settings.open || hax.open) {
+                velvet_button(chat_button(&ui), "CHAT");
+            }
+        }
+        if let (Ok(path), true) = (std::env::var("JURTGAME_SHOT"), std::env::var_os("JURTGAME_SCENE").is_some() || online.is_some()) {
             shot_frames += 1;
             let frames = std::env::var("JURTGAME_FRAMES").ok().and_then(|f| f.parse().ok()).unwrap_or(240);
             if shot_frames == frames {

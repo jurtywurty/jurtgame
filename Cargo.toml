@@ -1,8 +1,18 @@
 [package]
 name = "jurtgame"
-version = "1.0.1"
+version = "1.1.0"
 edition = "2021"
 license = "GPL-3.0-only"
+
+[[bin]]
+name = "jurtgame"
+path = "src/main.rs"
+
+# The server program: the same source files, no window. Its tests are the game's own.
+[[bin]]
+name = "jurtgame-server"
+path = "src/server_main.rs"
+test = false
 
 [dependencies]
 macroquad = { version = "0.4", features = ["audio"] }
@@ -23,6 +33,10 @@ fullscreen = true
 android_version = 30
 min_sdk_version = 26
 target_sdk_version = 30
+
+# Online play needs the network.
+[[package.metadata.android.permission]]
+name = "android.permission.INTERNET"
 
 # miniquad 0.4.11 does not compile for 32-bit Windows; see patches/README.md.
 [patch.crates-io]

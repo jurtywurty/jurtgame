@@ -6,7 +6,7 @@ use crate::items::{ArmorPiece, Item, Thing, ToolKind};
 use crate::mobs::{self, Mobs};
 use crate::sound::{Material, Sfx};
 use crate::rainbow::{draw_rectangle, draw_rectangle_lines, draw_text};
-use crate::render::Renderer;
+use crate::Remesh;
 use crate::survival::{self, *};
 use crate::liquid::Liquids;
 use crate::world::{Block, Door, Hit, Liquid, Sign, World, H, SIDES};
@@ -81,12 +81,30 @@ pub struct Game {
     /// Seconds left burning after leaving lava.
     pub fire: f32,
     harm_tick: f32,
+    /// Playing on a server: the world's chests, furnaces and boats live there, and what the
+    /// player does to them goes out as `notes`.
+    pub online: bool,
+    pub notes: Vec<Note>,
+}
+
+/// Something an online player did that the server has to make happen.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Note {
+    /// Asks for a chest's or furnace's contents, to open it.
+    Open([i32; 3]),
+    /// Closed it: its contents (in `chests` or `furnaces`) go back.
+    Close([i32; 3]),
+    PlaceBoat(Vec3, f32),
+    HitBoat(u32),
 }
 
 /// Seconds of breath.
 pub const MAX_AIR: f32 = 10.0;
 
 pub struct Boat {
+    pub id: u32,
+    /// Moved by someone else (a server's copy, or another player's boat): stays put here.
+    pub held: bool,
     /// Bottom middle.
     pub pos: Vec3,
     pub yaw: f32,
@@ -100,7 +118,7 @@ pub struct Boat {
 
 impl Boat {
     pub fn new(pos: Vec3, yaw: f32) -> Boat {
-        Boat { pos, yaw, vel: Vec3::ZERO, hits: 0, shake: 0.0, stroke: 0.0 }
+        Boat { id: mobs::next_id(), held: false, pos, yaw, vel: Vec3::ZERO, hits: 0, shake: 0.0, stroke: 0.0 }
     }
 }
 
@@ -285,6 +303,8 @@ impl Game {
             air: MAX_AIR,
             fire: 0.0,
             harm_tick: 0.0,
+            online: false,
+            notes: vec![],
         }
     }
 
@@ -412,8 +432,9 @@ impl Game {
         self.push *= (1.0 - dt * 8.0).max(0.0);
         let survival = self.survival() && !self.dead;
         let inv = if survival { Some(&mut self.inv) } else { None };
-        let report = self.mobs.update(world, Vec3::from(pos), dt, night, day, survival, inv, light);
-        for (amount, from) in report.hits {
+        // Online, the creatures are a copy of the server's, moved by what it sends.
+        let report = if self.online { Default::default() } else { self.mobs.update(world, &[(Vec3::from(pos), survival)], dt, night, day, survival, inv, light) };
+        for (_, amount, from) in report.hits {
             self.damage(amount, Some(from), pos);
         }
         // Lava burns up items that fall in.
@@ -452,7 +473,7 @@ impl Game {
     }
 
     /// Mining while break is held. Returns true when the block broke this frame.
-    pub fn mine(&mut self, world: &mut World, renderer: &mut Renderer, cell: [i32; 3], selected: usize, dt: f32, player: [f32; 3]) -> bool {
+    pub fn mine(&mut self, world: &mut World, renderer: &mut dyn Remesh, cell: [i32; 3], selected: usize, dt: f32, player: [f32; 3]) -> bool {
         if self.mine_wait > 0.0 {
             return false;
         }
@@ -485,7 +506,7 @@ impl Game {
 
     /// Removes a block. In survival it drops what it should, and a container spills out.
     /// Plants on top lose their footing and sand or gravel above falls.
-    pub fn break_block(&mut self, world: &mut World, renderer: &mut Renderer, cell: [i32; 3], held: Option<Item>, player: [f32; 3]) {
+    pub fn break_block(&mut self, world: &mut World, renderer: &mut dyn Remesh, cell: [i32; 3], held: Option<Item>, player: [f32; 3]) {
         let mut b = world.get(cell[0], cell[1], cell[2]);
         crate::edit(world, renderer, cell, Block::Air, player);
         if world.get(cell[0], cell[1], cell[2]) != Block::Air {
@@ -520,14 +541,14 @@ impl Game {
 
     /// Plants, torches, ladders, signs and doors around `cell` that lost their hold pop
     /// off; sand and gravel fall.
-    pub fn after_change(&mut self, world: &mut World, renderer: &mut Renderer, cell: [i32; 3], player: [f32; 3]) {
+    pub fn after_change(&mut self, world: &mut World, renderer: &mut dyn Remesh, cell: [i32; 3], player: [f32; 3]) {
         self.pop_loose(world, renderer, vec![cell]);
         self.settle(world, renderer, cell, player);
     }
 
     /// Everything attached that lost its hold around the given cells comes off, and what
     /// was attached to that, and so on.
-    pub fn pop_loose(&mut self, world: &mut World, renderer: &mut Renderer, mut todo: Vec<[i32; 3]>) {
+    pub fn pop_loose(&mut self, world: &mut World, renderer: &mut dyn Remesh, mut todo: Vec<[i32; 3]>) {
         const AROUND: [[i32; 3]; 7] = [[0, 0, 0], [-1, 0, 0], [1, 0, 0], [0, -1, 0], [0, 1, 0], [0, 0, -1], [0, 0, 1]];
         let mut changed = vec![];
         let mut guard = 0;
@@ -568,7 +589,7 @@ impl Game {
     }
 
     /// Sand and gravel at or above `cell` drop down until they rest on something.
-    fn settle(&mut self, world: &mut World, renderer: &mut Renderer, cell: [i32; 3], player: [f32; 3]) {
+    fn settle(&mut self, world: &mut World, renderer: &mut dyn Remesh, cell: [i32; 3], player: [f32; 3]) {
         let [x, y0, z] = cell;
         let mut changed = vec![];
         let mut y = y0.max(1);
@@ -613,7 +634,7 @@ impl Game {
     /// Right click in survival: open a container, eat, till, sow, shoot, wear armour or
     /// place the block in hand. Returns true if something happened.
     #[allow(clippy::too_many_arguments)]
-    pub fn use_item(&mut self, world: &mut World, renderer: &mut Renderer, hit: Option<&Hit>, bridge: Option<[i32; 3]>, player: [f32; 3], eye: Vec3, look: Vec3, selected: usize) -> bool {
+    pub fn use_item(&mut self, world: &mut World, renderer: &mut dyn Remesh, hit: Option<&Hit>, bridge: Option<[i32; 3]>, player: [f32; 3], eye: Vec3, look: Vec3, selected: usize) -> bool {
         if self.use_cd > 0.0 {
             return false;
         }
@@ -626,6 +647,12 @@ impl Game {
                 Block::CraftingTable => {
                     sound_at(Sfx::Place(Material::Wood), c);
                     self.open(Screen::Table);
+                    return true;
+                }
+                Block::Furnace | Block::Chest if self.online && !self.furnaces.contains_key(&c) && !self.chests.contains_key(&c) => {
+                    // The server sends what is inside, then it opens.
+                    self.notes.push(Note::Open(c));
+                    self.use_cd = 0.5;
                     return true;
                 }
                 Block::Furnace => {
@@ -714,7 +741,7 @@ impl Game {
 
     /// Right click on something that does something whatever is in hand: doors open and
     /// close.
-    pub fn interact(&mut self, world: &mut World, renderer: &mut Renderer, hit: Option<&Hit>) -> bool {
+    pub fn interact(&mut self, world: &mut World, renderer: &mut dyn Remesh, hit: Option<&Hit>) -> bool {
         let Some(h) = hit else { return false };
         let c = h.block;
         if let Some(d) = world.get(c[0], c[1], c[2]).door() {
@@ -735,7 +762,7 @@ impl Game {
     /// signs, boats, and liquids from buckets, or fills an empty bucket. Survival uses up
     /// what was placed. `hit` looks through liquids; the liquid one is worked out here.
     #[allow(clippy::too_many_arguments)]
-    pub fn place(&mut self, world: &mut World, renderer: &mut Renderer, hit: Option<&Hit>, bridge: Option<[i32; 3]>, player: [f32; 3], eye: Vec3, look: Vec3, selected: usize, item: Item) -> bool {
+    pub fn place(&mut self, world: &mut World, renderer: &mut dyn Remesh, hit: Option<&Hit>, bridge: Option<[i32; 3]>, player: [f32; 3], eye: Vec3, look: Vec3, selected: usize, item: Item) -> bool {
         let reach = if self.survival() { REACH } else { 12.0 };
         let wet = world.raycast_liquids(eye.to_array(), look.to_array(), reach);
         let survival = self.survival();
@@ -784,7 +811,11 @@ impl Game {
                 if mobs::box_hits(world, at, BOAT_HALF, BOAT_HEIGHT) {
                     return false;
                 }
-                self.boats.push(Boat::new(at, look.z.atan2(look.x)));
+                if self.online {
+                    self.notes.push(Note::PlaceBoat(at, look.z.atan2(look.x)));
+                } else {
+                    self.boats.push(Boat::new(at, look.z.atan2(look.x)));
+                }
                 crate::sound::emit(Sfx::Place(Material::Wood), Some(at));
                 done = true;
             }
@@ -902,7 +933,7 @@ impl Game {
     }
 
     /// Every second some crops grow a stage and some saplings become trees.
-    pub fn grow(&mut self, world: &mut World, renderer: &mut Renderer, dt: f32, player: [f32; 3]) {
+    pub fn grow(&mut self, world: &mut World, renderer: &mut dyn Remesh, dt: f32, player: [f32; 3]) {
         self.grow += dt;
         while self.grow >= 1.0 {
             self.grow -= 1.0;
@@ -1039,7 +1070,7 @@ impl Game {
     // Water, lava, boats and signs --------------------------------------------------------
 
     /// Runs flowing liquids and redraws what they changed. What they wash away is gone.
-    pub fn flow(&mut self, world: &mut World, renderer: &mut Renderer, dt: f32) {
+    pub fn flow(&mut self, world: &mut World, renderer: &mut dyn Remesh, dt: f32) {
         let changed = self.liquids.update(world, dt);
         if !changed.is_empty() {
             for c in &changed {
@@ -1115,6 +1146,12 @@ impl Game {
     pub fn hit_boat(&mut self, i: usize) {
         let survival = self.survival();
         let b = &mut self.boats[i];
+        if self.online {
+            b.shake = 0.3;
+            let id = b.id;
+            self.notes.push(Note::HitBoat(id));
+            return;
+        }
         b.hits += 1;
         b.shake = 0.3;
         crate::sound::emit(if b.hits >= 3 || !survival { Sfx::Break(Material::Wood) } else { Sfx::Dig(Material::Wood) }, Some(b.pos));
@@ -1136,6 +1173,9 @@ impl Game {
     pub fn move_boats(&mut self, world: &World, dt: f32, steer: Vec2) {
         for (i, b) in self.boats.iter_mut().enumerate() {
             b.shake = (b.shake - dt).max(0.0);
+            if b.held && self.riding != Some(i) {
+                continue;
+            }
             let surface = water_surface(world, b.pos);
             if let Some(s) = surface {
                 // Riding high: the floor stays just above the water.
@@ -1291,6 +1331,9 @@ impl Game {
     pub fn close_screen(&mut self, player: [f32; 3]) {
         if let Some(Screen::Chest(c)) = self.screen {
             sound_at(Sfx::ChestClose, c);
+        }
+        if let (true, Some(Screen::Chest(c) | Screen::Furnace(c))) = (self.online, self.screen) {
+            self.notes.push(Note::Close(c));
         }
         self.screen = None;
         if let Some(c) = self.carried.take() {

@@ -75,10 +75,18 @@ impl Kind {
     }
 }
 
+/// A new id for a creature, item or boat, unique in this run of the program. A server
+/// sends them, so the players can say which one they hit or picked up.
+pub fn next_id() -> u32 {
+    static NEXT: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(1);
+    NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+}
+
 pub struct Mob {
+    pub id: u32,
     pub kind: Kind,
     pub pos: Vec3,
-    vel: Vec3,
+    pub vel: Vec3,
     pub yaw: f32,
     pub health: f32,
     /// Seconds of red flash (and immunity) left after a hit.
@@ -92,7 +100,7 @@ pub struct Mob {
     walking: bool,
     on_ground: bool,
     /// Leg swing, advanced as it walks.
-    stride: f32,
+    pub stride: f32,
     pub burning: bool,
     burn_tick: f32,
     /// Seconds until it next makes a noise.
@@ -102,6 +110,7 @@ pub struct Mob {
 impl Mob {
     pub fn new(kind: Kind, pos: Vec3, yaw: f32) -> Mob {
         Mob {
+            id: next_id(),
             kind,
             pos,
             vel: Vec3::ZERO,
@@ -124,12 +133,13 @@ impl Mob {
 
 /// An item lying on the ground.
 pub struct Drop {
+    pub id: u32,
     pub stack: Stack,
     pub pos: Vec3,
-    vel: Vec3,
+    pub vel: Vec3,
     pub age: f32,
     /// Seconds before the player can pick it up (so dropped items are not taken right back).
-    delay: f32,
+    pub delay: f32,
 }
 
 pub struct Arrow {
@@ -137,16 +147,25 @@ pub struct Arrow {
     pub vel: Vec3,
     /// Shot by the player (hurts monsters and animals) or by a skeleton (hurts the player).
     pub by_player: bool,
-    age: f32,
+    pub age: f32,
 }
 
 /// What happened to the player during an update.
 #[derive(Default)]
 pub struct Report {
-    /// Damage taken, and where it came from (for knockback).
-    pub hits: Vec<(f32, Vec3)>,
+    /// Which player (index into the list given to `update`) took damage, how much, and
+    /// where it came from (for knockback).
+    pub hits: Vec<(usize, f32, Vec3)>,
     /// Things picked up, for a message.
     pub picked: Vec<Stack>,
+}
+
+/// What a player did to the creatures and items of an online game. The server's copies are
+/// the real ones, so these are sent there instead of happening here.
+pub enum MobNote {
+    Hit { id: u32, damage: f32, from: Vec3 },
+    Drop { stack: Stack, pos: Vec3, vel: Vec3, delay: f32 },
+    Shoot { from: Vec3, vel: Vec3 },
 }
 
 #[derive(Default)]
@@ -158,6 +177,11 @@ pub struct Mobs {
     seed: u64,
     /// Everything holds still (for the developer screenshots).
     pub still: bool,
+    /// Whose turn it is for creatures to spawn around, with several players.
+    turn: usize,
+    /// A copy of what a server runs: hits, drops and shots become `notes`.
+    pub online: bool,
+    pub notes: Vec<MobNote>,
 }
 
 const GRAVITY: f32 = 25.0;
@@ -272,7 +296,11 @@ impl Mobs {
 
     /// Drops an item into the world, tossed a little in `toss`.
     pub fn drop_item(&mut self, stack: Stack, pos: Vec3, toss: Vec3, delay: f32) {
-        self.drops.push(Drop { stack, pos, vel: toss, age: 0.0, delay });
+        if self.online {
+            self.notes.push(MobNote::Drop { stack, pos, vel: toss, delay });
+            return;
+        }
+        self.drops.push(Drop { id: next_id(), stack, pos, vel: toss, age: 0.0, delay });
     }
 
     /// Scatters items where a block broke or something died.
@@ -284,6 +312,10 @@ impl Mobs {
     }
 
     pub fn shoot(&mut self, from: Vec3, vel: Vec3, by_player: bool) {
+        if self.online && by_player {
+            self.notes.push(MobNote::Shoot { from, vel });
+            return;
+        }
         self.arrows.push(Arrow { pos: from, vel, by_player, age: 0.0 });
     }
 
@@ -306,6 +338,12 @@ impl Mobs {
         if m.hurt > 0.0 {
             return false;
         }
+        if self.online {
+            // It flashes now; the server works out the rest and sends the cry.
+            m.hurt = 0.45;
+            self.notes.push(MobNote::Hit { id: m.id, damage, from });
+            return true;
+        }
         m.health -= damage;
         m.hurt = 0.45;
         m.panic = 5.0;
@@ -324,16 +362,19 @@ impl Mobs {
         true
     }
 
-    /// Moves everything on by `dt`. `night` lets monsters spawn on the surface, `monsters`
-    /// (survival) at all, and `day` sets undead on fire.
+    /// Moves everything on by `dt`. `players` are where the players stand, and whether
+    /// monsters go for them (survival players who are alive). `night` lets monsters spawn
+    /// on the surface, `monsters` at all, and `day` sets undead on fire. With `inv`, the
+    /// first player picks up the items near them.
     #[allow(clippy::too_many_arguments)]
-    pub fn update(&mut self, world: &World, player: Vec3, dt: f32, night: bool, day: bool, monsters: bool, inv: Option<&mut Inventory>, light: &dyn Fn([i32; 3]) -> (u8, u8)) -> Report {
+    pub fn update(&mut self, world: &World, players: &[(Vec3, bool)], dt: f32, night: bool, day: bool, monsters: bool, inv: Option<&mut Inventory>, light: &dyn Fn([i32; 3]) -> (u8, u8)) -> Report {
         let mut report = Report::default();
-        if dt <= 0.0 || self.still {
+        if dt <= 0.0 || self.still || players.is_empty() {
             return report;
         }
-        self.spawn(world, player, dt, night, monsters, light);
-        let player_mid = player + vec3(0.0, 0.9, 0.0);
+        self.turn = (self.turn + 1) % players.len();
+        let around = players[self.turn].0;
+        self.spawn(world, around, players, dt, night, monsters, light);
         let mut shots = vec![];
         for i in 0..self.list.len() {
             let r1 = self.roll();
@@ -349,12 +390,21 @@ impl Mobs {
                 m.call = 6.0 + r2 * 14.0;
                 emit(Sfx::Mob(m.kind, Voice::Idle), Some(m.pos + vec3(0.0, h * 0.7, 0.0)));
             }
+            // Monsters go for the nearest player they can hurt; animals run from the
+            // nearest of all.
+            let pos = m.pos;
+            let nearest = |prey_only: bool| {
+                players.iter().enumerate().filter(|(_, p)| p.1 || !prey_only).min_by(|a, b| (a.1 .0 - pos).length_squared().total_cmp(&(b.1 .0 - pos).length_squared()))
+            };
+            let target = nearest(m.kind.hostile());
+            let (who, player) = target.map_or((0, pos + vec3(1000.0, 0.0, 0.0)), |(i, p)| (i, p.0));
+            let player_mid = player + vec3(0.0, 0.9, 0.0);
             let to_player = player - m.pos;
             let flat = vec2(to_player.x, to_player.z);
             let dist = flat.length();
             let mut want = None;
             let mut speed = m.kind.speed();
-            if m.kind.hostile() && monsters && dist < 20.0 && (to_player.y).abs() < 8.0 {
+            if m.kind.hostile() && target.is_some() && dist < 20.0 && (to_player.y).abs() < 8.0 {
                 let yaw = flat.y.atan2(flat.x);
                 match m.kind {
                     Kind::Skeleton => {
@@ -380,7 +430,7 @@ impl Mobs {
                         let reach = hw + 0.75;
                         if dist < reach && to_player.y > -h && to_player.y < 1.8 && m.cooldown <= 0.0 {
                             m.cooldown = 1.0;
-                            report.hits.push((if m.kind == Kind::Spider { 2.0 } else { 3.0 }, m.pos));
+                            report.hits.push((who, if m.kind == Kind::Spider { 2.0 } else { 3.0 }, m.pos));
                         }
                         // Spiders pounce from a few blocks away.
                         if m.kind == Kind::Spider && m.on_ground && dist < 4.0 && dist > 1.5 && r1 < dt * 2.0 {
@@ -453,21 +503,22 @@ impl Mobs {
         }
         // The sun and the void take their toll without dropping loot.
         self.list.retain(|m| m.health > 0.0);
+        let near = |m: &Mob, r: f32| players.iter().any(|p| vec2(m.pos.x - p.0.x, m.pos.z - p.0.z).length() < r);
         // With many animals about, the ones far away wander off for good.
-        if self.list.iter().filter(|m| !m.kind.hostile()).count() > 48 {
-            self.list.retain(|m| m.kind.hostile() || vec2(m.pos.x - player.x, m.pos.z - player.z).length() < 128.0);
+        if self.list.iter().filter(|m| !m.kind.hostile()).count() > 48 * players.len() {
+            self.list.retain(|m| m.kind.hostile() || near(m, 128.0));
         }
         // Monsters far away are forgotten.
-        self.list.retain(|m| !m.kind.hostile() || vec2(m.pos.x - player.x, m.pos.z - player.z).length() < 96.0);
+        self.list.retain(|m| !m.kind.hostile() || near(m, 96.0));
         for (from, v) in shots {
             self.shoot(from, v, false);
         }
-        self.update_arrows(world, player, dt, &mut report);
-        self.update_drops(world, player, dt, inv, &mut report);
+        self.update_arrows(world, players, dt, &mut report);
+        self.update_drops(world, players[0].0, dt, inv, &mut report);
         report
     }
 
-    fn update_arrows(&mut self, world: &World, player: Vec3, dt: f32, report: &mut Report) {
+    fn update_arrows(&mut self, world: &World, players: &[(Vec3, bool)], dt: f32, report: &mut Report) {
         let mut i = 0;
         while i < self.arrows.len() {
             let a = &mut self.arrows[i];
@@ -487,9 +538,12 @@ impl Mobs {
                         break;
                     }
                     if !a.by_player {
-                        let d = a.pos - player;
-                        if d.x.abs() < 0.4 && d.z.abs() < 0.4 && d.y > 0.0 && d.y < 1.8 {
-                            report.hits.push((3.0, a.pos - a.vel.normalize_or_zero()));
+                        let hit = players.iter().position(|(p, prey)| {
+                            let d = a.pos - *p;
+                            *prey && d.x.abs() < 0.4 && d.z.abs() < 0.4 && d.y > 0.0 && d.y < 1.8
+                        });
+                        if let Some(who) = hit {
+                            report.hits.push((who, 3.0, a.pos - a.vel.normalize_or_zero()));
                             gone = true;
                             break;
                         }
@@ -514,7 +568,7 @@ impl Mobs {
             if a.vel == Vec3::ZERO && a.by_player && !gone {
                 // A player's arrow that landed can be picked up again.
                 let pos = a.pos;
-                self.drops.push(Drop { stack: Stack::one(Item::Thing(Thing::Arrow)), pos, vel: Vec3::ZERO, age: 0.0, delay: 0.5 });
+                self.drops.push(Drop { id: next_id(), stack: Stack::one(Item::Thing(Thing::Arrow)), pos, vel: Vec3::ZERO, age: 0.0, delay: 0.5 });
                 gone = true;
             }
             if gone {
@@ -567,18 +621,22 @@ impl Mobs {
 
     /// Brings animals and (in survival, at night or deep underground) monsters to life
     /// around the player, out of sight distance.
-    fn spawn(&mut self, world: &World, player: Vec3, dt: f32, night: bool, monsters: bool, light: &dyn Fn([i32; 3]) -> (u8, u8)) {
+    #[allow(clippy::too_many_arguments)]
+    fn spawn(&mut self, world: &World, player: Vec3, players: &[(Vec3, bool)], dt: f32, night: bool, monsters: bool, light: &dyn Fn([i32; 3]) -> (u8, u8)) {
         self.spawn_wait -= dt;
         if self.spawn_wait > 0.0 {
             return;
         }
-        self.spawn_wait = 1.0;
+        // Each player gets a turn, so the wait is shared out between them.
+        self.spawn_wait = 1.0 / players.len() as f32;
         let near = |m: &&Mob| vec2(m.pos.x - player.x, m.pos.z - player.z).length() < 80.0;
         let animals = self.list.iter().filter(|m| !m.kind.hostile()).filter(near).count();
-        let hostile = self.list.iter().filter(|m| m.kind.hostile()).count();
+        let hostile = self.list.iter().filter(|m| m.kind.hostile()).filter(near).count();
+        // Nothing appears right next to anyone else either.
+        let clear = |at: &Vec3| players.iter().all(|p| (p.0 - *at).length() > 16.0);
         if animals < 12 {
             let kind = Kind::ANIMALS[(self.roll() * 4.0) as usize % 4];
-            if let Some(at) = self.find_spot(world, player, 24.0, 64.0, false) {
+            if let Some(at) = self.find_spot(world, player, 24.0, 64.0, false).filter(clear) {
                 let group = 2 + (self.roll() * 3.0) as usize;
                 for _ in 0..group {
                     let off = vec3(self.roll() * 3.0 - 1.5, 0.0, self.roll() * 3.0 - 1.5);
@@ -593,7 +651,7 @@ impl Mobs {
         }
         if monsters && hostile < 10 {
             let cave = !night || self.roll() < 0.3;
-            if let Some(at) = self.find_spot(world, player, 18.0, 44.0, cave) {
+            if let Some(at) = self.find_spot(world, player, 18.0, 44.0, cave).filter(clear) {
                 let kind = Kind::MONSTERS[(self.roll() * 3.0) as usize % 3];
                 let (hw, h) = kind.size();
                 // Only in the dark: torches keep them away, and the sky does by day.
@@ -644,7 +702,7 @@ impl Mobs {
     pub fn populate(&mut self, world: &World, around: Vec3) {
         for _ in 0..40 {
             self.spawn_wait = 0.0;
-            self.spawn(world, around, 1.0, false, false, &|_| (15, 0));
+            self.spawn(world, around, &[(around, false)], 1.0, false, false, &|_| (15, 0));
         }
     }
 }
@@ -675,6 +733,8 @@ struct Models {
     parts: Vec<Vec<Part>>,
     arrow: usize,
     boat: usize,
+    /// Other players: the shirt (drawn tinted with their colour) comes first.
+    person: Vec<Part>,
 }
 
 /// The mesh of a boat, centred on the origin with its bottom at y = 0, pointing along +x.
@@ -836,7 +896,31 @@ fn models() -> &'static Models {
             ([0.67, 0.08, -0.42], [0.75, 0.45, 0.42], wood),
             ([-0.1, 0.08, -0.42], [0.1, 0.25, 0.42], dark),
         ]);
-        Models { meshes, parts, arrow, boat }
+        let skin = [0.86, 0.66, 0.5];
+        let hair = [0.24, 0.16, 0.1];
+        let shirt = add(&[([-0.13, 0.0, -0.24], [0.13, 0.7, 0.24], [0.9, 0.9, 0.9]), ([-0.135, 0.0, -0.245], [0.135, 0.06, 0.245], [0.45, 0.45, 0.45])]);
+        let head = add(&[
+            ([-0.22, 0.0, -0.22], [0.22, 0.44, 0.22], skin),
+            // Hair over the top and the back, and a fringe.
+            ([-0.24, 0.36, -0.24], [0.2, 0.48, 0.24], hair),
+            ([-0.24, 0.1, -0.24], [-0.16, 0.48, 0.24], hair),
+            ([0.12, 0.36, -0.23], [0.23, 0.42, 0.05], hair),
+            ([0.22, 0.2, -0.14], [0.23, 0.28, -0.06], [0.95, 0.95, 0.95]),
+            ([0.22, 0.2, 0.06], [0.23, 0.28, 0.14], [0.95, 0.95, 0.95]),
+            ([0.225, 0.2, -0.11], [0.235, 0.27, -0.07], [0.2, 0.3, 0.45]),
+            ([0.225, 0.2, 0.07], [0.235, 0.27, 0.11], [0.2, 0.3, 0.45]),
+        ]);
+        let arm = add(&[([-0.09, -0.66, -0.09], [0.09, 0.0, 0.09], skin), ([-0.095, -0.2, -0.095], [0.095, 0.0, 0.095], [0.75, 0.75, 0.75])]);
+        let leg = add(&[([-0.11, -0.75, -0.11], [0.11, 0.0, 0.11], [0.22, 0.24, 0.3]), ([-0.115, -0.75, -0.115], [0.16, -0.62, 0.115], [0.32, 0.2, 0.11])]);
+        let person = vec![
+            p(shirt, [0.0, 0.75, 0.0], Swing::Still),
+            p(head, [0.0, 1.45, 0.0], Swing::Still),
+            p(leg, [0.0, 0.75, -0.12], Swing::Leg(false)),
+            p(leg, [0.0, 0.75, 0.12], Swing::Leg(true)),
+            p(arm, [0.0, 1.42, -0.33], Swing::Leg(true)),
+            p(arm, [0.0, 1.42, 0.33], Swing::Leg(false)),
+        ];
+        Models { meshes, parts, arrow, boat, person }
     })
 }
 
@@ -909,6 +993,37 @@ impl Mobs {
     }
 }
 
+/// Another player of an online game: where they stand, which way they face and look, how
+/// far they have walked (for the stride), their shirt colour and what they hold. The head
+/// turns up and down with the look; the right arm reaches forward with something in hand.
+#[allow(clippy::too_many_arguments)]
+pub fn person_props(pos: Vec3, yaw: f32, pitch: f32, stride: f32, shirt: [f32; 3], held: Option<Item>, hurt: bool, sitting: bool) -> Vec<Prop> {
+    let models = models();
+    let base = Mat4::from_translation(pos - vec3(0.0, if sitting { 0.55 } else { 0.0 }, 0.0)) * Mat4::from_rotation_y(-yaw);
+    let swing = (stride * 2.0).sin();
+    let tint = |t: [f32; 3]| if hurt { [t[0] * 1.6, t[1] * 0.5, t[2] * 0.45] } else { t };
+    let mut out = vec![];
+    for (i, part) in models.person.iter().enumerate() {
+        let turn = match (i, part.swing) {
+            (1, _) => Mat4::from_rotation_z(pitch.clamp(-1.2, 1.2)),
+            // Sitting in a boat: legs forward.
+            (2 | 3, _) if sitting => Mat4::from_rotation_z(1.4),
+            (5, _) if held.is_some() => Mat4::from_rotation_z(0.6 + swing * 0.15),
+            (_, Swing::Leg(other)) => Mat4::from_rotation_z(swing * 0.6 * if other { -1.0 } else { 1.0 }),
+            _ => Mat4::IDENTITY,
+        };
+        let model = base * Mat4::from_translation(part.pivot) * turn;
+        out.push(Prop { mesh: PropMesh::Part(part.mesh), model, tint: tint(if i == 0 { shirt } else { [1.0; 3] }), light: [1.0, 0.0], cell: cell_of(pos) });
+        if i == 5 {
+            if let Some(item) = held {
+                let hand = model * Mat4::from_translation(vec3(0.0, -0.62, 0.0)) * Mat4::from_rotation_z(-0.6) * Mat4::from_scale(Vec3::splat(0.3));
+                out.push(Prop { mesh: PropMesh::Held(item.mesh_index()), model: hand, tint: [1.0; 3], light: [1.0, 0.0], cell: cell_of(pos) });
+            }
+        }
+    }
+    out
+}
+
 /// Saved animals: kind, position, facing and health.
 pub fn saved_animals(mobs: &Mobs) -> Vec<(Kind, [f32; 3], f32, f32)> {
     mobs.list.iter().filter(|m| !m.kind.hostile()).map(|m| (m.kind, m.pos.to_array(), m.yaw, m.health)).collect()
@@ -947,7 +1062,7 @@ mod tests {
         assert!(!mobs.list.is_empty());
         assert!(mobs.list.iter().all(|m| !m.kind.hostile()));
         for _ in 0..200 {
-            mobs.update(&w, vec3(32.0, 2.0, 32.0), 0.05, false, true, false, None, &|_| (15, 0));
+            mobs.update(&w, &[(vec3(32.0, 2.0, 32.0), false)], 0.05, false, true, false, None, &|_| (15, 0));
         }
         for m in &mobs.list {
             assert!((m.pos.y - 2.0).abs() < 0.05, "{:?} at {}", m.kind, m.pos);
@@ -969,7 +1084,7 @@ mod tests {
         assert!(!mobs.drops.is_empty());
         let mut inv = Inventory::default();
         for _ in 0..100 {
-            mobs.update(&w, vec3(10.5, 2.0, 10.5), 0.05, false, true, false, Some(&mut inv), &|_| (15, 0));
+            mobs.update(&w, &[(vec3(10.5, 2.0, 10.5), true)], 0.05, false, true, false, Some(&mut inv), &|_| (15, 0));
         }
         assert!(inv.count(Item::Thing(Thing::RawPork)) >= 1);
         assert!(mobs.drops.is_empty());
@@ -983,16 +1098,42 @@ mod tests {
         let player = vec3(10.5, 2.0, 10.5);
         let mut hits = 0;
         for _ in 0..200 {
-            hits += mobs.update(&w, player, 0.05, true, false, true, None, &|_| (15, 0)).hits.len();
+            hits += mobs.update(&w, &[(player, true)], 0.05, true, false, true, None, &|_| (15, 0)).hits.len();
             mobs.list.retain(|m| m.kind == Kind::Zombie);
         }
         assert!(hits > 0, "the zombie should reach the player");
         // By day, under the open sky, it burns away.
         for _ in 0..800 {
-            mobs.update(&w, player + vec3(0.0, 0.0, 30.0), 0.05, false, true, true, None, &|_| (15, 0));
+            mobs.update(&w, &[(player + vec3(0.0, 0.0, 30.0), true)], 0.05, false, true, true, None, &|_| (15, 0));
             mobs.list.retain(|m| m.kind == Kind::Zombie);
         }
         assert!(mobs.list.is_empty());
+    }
+
+    #[test]
+    fn several_players_share_the_monsters() {
+        let w = flat();
+        let mut mobs = Mobs::new(9);
+        mobs.list.push(Mob::new(Kind::Zombie, vec3(28.5, 2.0, 10.5), 0.0));
+        // The nearer player is in creative, so the zombie goes for the other one.
+        let players = [(vec3(10.5, 2.0, 10.5), true), (vec3(31.5, 2.0, 10.5), false)];
+        let mut hits = vec![];
+        for _ in 0..300 {
+            hits.extend(mobs.update(&w, &players, 0.05, true, false, true, None, &|_| (15, 0)).hits);
+            mobs.list.retain(|m| m.kind == Kind::Zombie);
+        }
+        assert!(!hits.is_empty(), "the zombie walks past the creative player to the other");
+        assert!(hits.iter().all(|h| h.0 == 0));
+        // Online copies report hits and drops instead of acting on them.
+        let mut copy = Mobs { online: true, ..Mobs::new(1) };
+        copy.list.push(Mob::new(Kind::Pig, vec3(5.0, 2.0, 5.0), 0.0));
+        let id = copy.list[0].id;
+        assert!(copy.hurt(0, 50.0, vec3(4.0, 2.0, 5.0)));
+        assert_eq!(copy.list.len(), 1, "only the server kills it");
+        copy.drop_item(Stack::one(Item::Thing(Thing::Apple)), Vec3::ZERO, Vec3::ZERO, 0.0);
+        assert!(copy.drops.is_empty());
+        assert!(matches!(copy.notes[..], [MobNote::Hit { id: i, .. }, MobNote::Drop { .. }] if i == id));
+        assert!(person_props(Vec3::ZERO, 0.0, 0.0, 0.0, [1.0; 3], Some(Item::Thing(Thing::Apple)), false, false).len() == 7);
     }
 
     #[test]

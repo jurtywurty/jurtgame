@@ -44,9 +44,10 @@ pub enum Action {
     LookDown,
     LookLeft,
     LookRight,
+    Chat,
 }
 
-pub const ACTIONS: [Action; 31] = [
+pub const ACTIONS: [Action; 32] = [
     Action::Forward,
     Action::Back,
     Action::Left,
@@ -78,6 +79,7 @@ pub const ACTIONS: [Action; 31] = [
     Action::LookDown,
     Action::LookLeft,
     Action::LookRight,
+    Action::Chat,
 ];
 
 impl Action {
@@ -118,6 +120,7 @@ impl Action {
             Action::LookDown => "LOOK DOWN",
             Action::LookLeft => "LOOK LEFT",
             Action::LookRight => "LOOK RIGHT",
+            Action::Chat => "CHAT (ONLINE)",
         }
     }
 
@@ -160,6 +163,7 @@ impl Action {
             Action::LookDown => Down,
             Action::LookLeft => Left,
             Action::LookRight => Right,
+            Action::Chat => T,
         })
     }
 }

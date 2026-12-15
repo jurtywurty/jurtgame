@@ -857,18 +857,87 @@ fn creature(k: Kind, v: Voice, r: &mut Rng) -> Vec<f32> {
 
 // Playing ---------------------------------------------------------------------------------
 
-/// Sounds waiting for the main loop: the effect and where it happened (`None`: at the
-/// listener, such as the player's own sounds and the menus).
-static QUEUE: Mutex<Vec<(Sfx, Option<Vec3>)>> = Mutex::new(Vec::new());
+thread_local! {
+    /// Sounds waiting for the main loop: the effect and where it happened (`None`: at the
+    /// listener, such as the player's own sounds and the menus). One queue per thread, so
+    /// a server running inside the game keeps its sounds apart from the player's.
+    static QUEUE: std::cell::RefCell<Vec<(Sfx, Option<Vec3>)>> = const { std::cell::RefCell::new(Vec::new()) };
+}
 
 /// Queues a sound; see `Player::play_queued`.
 pub fn emit(s: Sfx, at: Option<Vec3>) {
-    if let Ok(mut q) = QUEUE.lock() {
+    QUEUE.with(|q| {
+        let mut q = q.borrow_mut();
         // A burst of the same sound in one frame (a hammer breaking 27 blocks) plays at most
         // three times, so it does not clip.
         if q.len() < 64 && q.iter().filter(|(o, _)| *o == s).count() < 3 {
             q.push((s, at));
         }
+    });
+}
+
+/// Takes everything this thread queued (a server sends it on to the players near).
+pub fn drain() -> Vec<(Sfx, Option<Vec3>)> {
+    QUEUE.with(|q| std::mem::take(&mut *q.borrow_mut()))
+}
+
+/// The effects without a material or creature, in a fixed order for `Sfx::code`.
+const PLAIN: [Sfx; 28] = [
+    Sfx::Land,
+    Sfx::Hurt,
+    Sfx::Death,
+    Sfx::Eat,
+    Sfx::Pickup,
+    Sfx::Throw,
+    Sfx::Swing,
+    Sfx::Hit,
+    Sfx::ToolBreak,
+    Sfx::BowShoot,
+    Sfx::ArrowHit,
+    Sfx::DoorOpen,
+    Sfx::DoorClose,
+    Sfx::ChestOpen,
+    Sfx::ChestClose,
+    Sfx::Craft,
+    Sfx::Click,
+    Sfx::Splash,
+    Sfx::Swim,
+    Sfx::BucketFill,
+    Sfx::BucketEmpty,
+    Sfx::LavaFill,
+    Sfx::LavaEmpty,
+    Sfx::LavaPop,
+    Sfx::Fizz,
+    Sfx::Bubbles,
+    Sfx::Burn,
+    Sfx::Paddle,
+];
+
+impl Sfx {
+    /// Two bytes naming the effect, for sending it over the network.
+    pub fn code(self) -> [u8; 2] {
+        let m = |m: Material| Material::ALL.iter().position(|x| *x == m).unwrap() as u8;
+        match self {
+            Sfx::Break(x) => [0, m(x)],
+            Sfx::Dig(x) => [1, m(x)],
+            Sfx::Place(x) => [2, m(x)],
+            Sfx::Step(x) => [3, m(x)],
+            Sfx::Mob(k, v) => [4, k.id() * 3 + v as u8],
+            plain => [5, PLAIN.iter().position(|x| *x == plain).unwrap() as u8],
+        }
+    }
+
+    pub fn from_code([a, b]: [u8; 2]) -> Option<Sfx> {
+        let m = || Material::ALL.get(b as usize).copied();
+        Some(match a {
+            0 => Sfx::Break(m()?),
+            1 => Sfx::Dig(m()?),
+            2 => Sfx::Place(m()?),
+            3 => Sfx::Step(m()?),
+            4 => Sfx::Mob(Kind::from_id(b / 3)?, [Voice::Idle, Voice::Hurt, Voice::Death][b as usize % 3]),
+            5 => *PLAIN.get(b as usize)?,
+            _ => return None,
+        })
     }
 }
 
@@ -923,10 +992,7 @@ impl Player {
     /// Plays everything queued since the last call. `ear` is the listener's position and
     /// `volume` the setting (0 to 1). Sounds fade out with distance, gone at 24 blocks.
     pub fn play_queued(&mut self, ear: Vec3, volume: f32) {
-        let queued = match QUEUE.lock() {
-            Ok(mut q) => std::mem::take(&mut *q),
-            Err(_) => return,
-        };
+        let queued = drain();
         if volume <= 0.0 {
             return;
         }
@@ -950,6 +1016,24 @@ impl Player {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn every_sound_has_a_network_code() {
+        let mut all: Vec<Sfx> = PLAIN.to_vec();
+        for m in Material::ALL {
+            all.extend([Sfx::Break(m), Sfx::Dig(m), Sfx::Place(m), Sfx::Step(m)]);
+        }
+        for k in Kind::ALL {
+            all.extend([Voice::Idle, Voice::Hurt, Voice::Death].map(|v| Sfx::Mob(k, v)));
+        }
+        let mut codes = std::collections::HashSet::new();
+        for s in all {
+            assert!(codes.insert(s.code()), "{s:?} shares a code");
+            assert_eq!(Sfx::from_code(s.code()), Some(s));
+        }
+        assert_eq!(Sfx::from_code([9, 0]), None);
+        assert_eq!(Sfx::from_code([5, 200]), None);
+    }
 
     #[test]
     fn every_sound_is_made_clean_and_short() {

@@ -33,6 +33,7 @@ craft and survive the night on Windows, Linux, Android or in your browser. There
 - Creative tools have their own icons in the hotbar and item list; creative also has doors, signs, boats and buckets (creative buckets never run out).
 - Textures: every block has its own simple 16x16 pixel texture, drawn in code (`src/textures.rs`).
 - Experimental shaders (settings, EXPERIMENTAL tab, all off by default): sun and moon shadows (low or high quality), smooth lighting (ambient occlusion), waving leaves, a gradient sky with sun glow and stars, clouds, god rays, bloom and colour grading. They are in `src/fx.rs` and use OpenGL ES 2, so they run on phones too, but shadows on HIGH and god rays cost the most. If a GPU cannot compile them, the game keeps the plain look. For screenshots without playing, `JURTGAME_SHOT=shot.png` saves the title screen's world after a few seconds and quits (`JURTGAME_TIME=0.3` picks the time of day). `JURTGAME_SCENE=survival` (or `inventory`, `table`, `furnace`, `chest`, `dead`, `fight`) shows a survival scene with every creature in view instead; `build` (a hut with a door, torches, a ladder, a sign, a pool with a boat and lava), `hut` (inside it), `boat`, `lava` (lava flowing down a step), `swim` (under water), `controls` (that settings tab) and `creative` (the creative item list) show the newer things; `JURTGAME_FRAMES` sets how many frames before the shot.
+- Multiplayer: join a server by its address, from the downloaded game or a browser, with a password of your own for your name on that server. Anyone can run a server with the separate `jurtgame-server` program, which has its own settings (game mode, world type and size, player limit, password, monsters, PvP, day length) and commands. See [Multiplayer](#multiplayer).
 - Sharing worlds: in PLAY, EXPORT next to a world saves it as one `.vgame` file in your Downloads folder (in a browser, it downloads). Send that file to anyone. To bring one in, IMPORT lists the newest `.vgame` files in Downloads (in a browser it opens a file picker), or drag the file onto the game window. It goes into the first empty slot, with everything in it: blocks, the player, inventory, chests, signs and boats. A file that is damaged or not a world is refused and nothing is changed. A `.vgame` file is the word `JURTGAME`, a format version byte and the world's save file (`src/share.rs`). On Android, files go to the phone's Download folder; files other apps put there may not be visible to the game on Android 11 and newer.
 - Sound effects (`src/sound.rs`), all made in code when the game starts, with a few random variations of each so repeats do not sound the same: breaking, digging, placing and footsteps sound different for stone, wood, dirt, grass, gravel, sand, snow, glass, plants, wool and metal blocks; landing, getting hurt, dying, eating, picking up and throwing items, sword swings and hits, tools breaking, bows and arrows, doors and chests opening and closing, crafting, buckets of water and lava, splashing and swimming, drowning bubbles, burning, lava popping nearby, water hardening lava, and boat paddling. Every creature has its own idle, hurt and death sounds (pigs grunt, cows low, chickens cluck, sheep bleat, zombies moan, skeletons rattle, spiders hiss). Sounds fade with distance (silent past 24 blocks). Settings, GAME tab: SOUND (off, 25, 50, 75 or 100%). On Linux the game loads ALSA (`libasound.so.2`, which PipeWire and PulseAudio desktops provide) when it starts and plays silently without it.
 - Worlds: pick a size (Small 256x256, Medium 512x512, Large 1024x1024; all 128 blocks tall) and a type (Inland, Island, Floating, Flat) when you create one. Worlds from older versions still load.
@@ -54,9 +55,11 @@ Every release on the [Releases page](https://github.com/jurtywurty/jurtgame/rele
 | Linux x86_64 / x86 | `jurtgame-linux-x64` / `jurtgame-linux-x86` |
 | Linux ARM64 / ARM32 (armhf) | `jurtgame-linux-arm64` / `jurtgame-linux-arm32` |
 | Android ARM64 / ARM32 | `jurtgame-android-arm64.apk` / `jurtgame-android-arm32.apk` |
+| Server (a program of its own, for hosting): Windows 64-bit / 32-bit | `jurtgame-server-windows-x64.exe` / `jurtgame-server-windows-x86.exe` |
+| Server: Linux x86_64 / x86 / ARM64 / ARM32 | `jurtgame-server-linux-x64` / `-linux-x86` / `-linux-arm64` / `-linux-arm32` |
 
 - Windows: if Windows says the app is unrecognized, click *More info → Run anyway*.
-- Linux: make the file runnable first (`chmod +x jurtgame-linux-*`). Sound needs ALSA (`libasound.so.2`, which PipeWire and PulseAudio desktops provide); without it the game plays silently.
+- Linux: make the file runnable first (`chmod +x jurtgame-linux-* jurtgame-server-linux-*`). Sound needs ALSA (`libasound.so.2`, which PipeWire and PulseAudio desktops provide); without it the game plays silently.
 - Android: needs Android 8 or newer. Most phones are ARM64; pick ARM32 only for old phones. Allow installing from unknown sources when asked.
 - Browser: no download, play at https://jurtbox.com/play/.
 
@@ -67,11 +70,70 @@ Survival: BREAK hits creatures and mines (hold it), USE eats, places, tills, sow
 
 SETTINGS (top right): GAME (bridging, day length, mouse/look sensitivity), GRAPHICS (FOV, view distance, fog, rainbow UI), DISPLAY (FPS limit, vsync, resolution), CONTROLS (key and mouse bindings), DEBUG, EXPERIMENTAL (shader effects, see below).
 
-CONTROLS: tap an action, then press any key or mouse button (left, right or middle click) to bind it; Escape cancels. A key or button can only do one thing, so binding it moves it off the action that had it. MORE pages through the 31 actions, RESET ALL goes back to the defaults. Bindings are saved with the other settings. Mouse buttons only count while the cursor is locked in the game; touch controls on phones are not affected. With vsync off and the FPS limit on UNLIMITED the frame rate is not capped at all. Settings are saved and come back the next time you start the game.
+CONTROLS: tap an action, then press any key or mouse button (left, right or middle click) to bind it; Escape cancels. A key or button can only do one thing, so binding it moves it off the action that had it. MORE pages through the 32 actions, RESET ALL goes back to the defaults. Bindings are saved with the other settings. Mouse buttons only count while the cursor is locked in the game; touch controls on phones are not affected. With vsync off and the FPS limit on UNLIMITED the frame rate is not capped at all. Settings are saved and come back the next time you start the game.
 
-Desktop (`cargo run --release`), default bindings: WASD walk, arrows look, Space jump/swim up, Left Shift sneak/get out of a boat, left click break, right click use/place, middle click pick block, 1-6 or the mouse wheel pick a slot, B inventory, X throws the held item (Ctrl+X the stack), [ and ] cycle the selected slot's block (creative), Escape pause, Tab settings, H hax, F fly, N noclip, G scaffold, R rainbow UI, F3 debug info. Change any of them in SETTINGS > CONTROLS. In item screens right-click takes half a stack or puts down one, and shift-click moves a stack across.
+Desktop (`cargo run --release`), default bindings: WASD walk, arrows look, Space jump/swim up, Left Shift sneak/get out of a boat, left click break, right click use/place, middle click pick block, 1-6 or the mouse wheel pick a slot, B inventory, X throws the held item (Ctrl+X the stack), [ and ] cycle the selected slot's block (creative), Escape pause, Tab settings, H hax, F fly, N noclip, G scaffold, R rainbow UI, F3 debug info, T chat (online). Change any of them in SETTINGS > CONTROLS. In item screens right-click takes half a stack or puts down one, and shift-click moves a stack across.
 
 HACKS (top left): scaffold, speed, gravity, noclip fly, and a HUD tab with a clicks-per-second counter and on-screen WASD keys. Desktop: H opens it, 7-0 and - toggle.
+
+## Multiplayer
+
+MULTIPLAYER on the main menu joins a server. The server is a separate program, `jurtgame-server`
+(see [Running a server](#running-a-server)), which anyone can run.
+
+- **Joining:** type your NAME (1 to 16 letters, digits or `_`; others see it above your head), the SERVER ADDRESS (`192.168.1.20`, `play.example.com`, or with a port: `play.example.com:27615`), YOUR PASSWORD (see below) and the SERVER PASSWORD if the server has one, then JOIN. The world downloads, then you are in. The server keeps your place and your items for next time, under your name.
+- **A password for your name:** the first time you join a server with a name and something typed in YOUR PASSWORD, that password is set for the name on that server. From then on, joining as that name, from any computer, needs it; a wrong one is refused, and five wrong ones in a row lock the name for a minute. Each server has its own passwords. In the game, `/password <new>` sets one later and `/password <old> <new>` changes it (nobody else sees it in the chat). A name nobody locked can be used by anyone, so set one on any server you care about. Passwords are 4 to 64 letters, digits or symbols, without spaces, and are stored on the server only as a salted hash. Servers can require one (`require_name_password`). The game does not save passwords, so it asks for them again the next time you start it.
+- **Playing:** everything is shared: blocks, flowing water and lava, crops, creatures, items on the ground, chests, furnaces, signs, boats and the time of day. A chest or furnace can be open for one player at a time. Other players appear with their name and a shirt colour of their own; with PvP on, survival players can hit each other. T (or CHAT on phones) opens the chat; Enter sends, Escape closes. The pause menu has CHAT and LEAVE SERVER.
+- **In a browser** the game joins servers too, through a WebSocket (see below).
+
+### Running a server
+
+`jurtgame-server` is its own program: no window, no sound, only a terminal. It is built from the same code as the game, so the world, creatures and saves behave the same.
+
+```
+./jurtgame-server-linux-x64                 # Linux
+jurtgame-server-windows-x64.exe             # Windows: double-click, or run from a terminal
+./jurtgame-server-linux-x64 --dir /srv/jurt # keep its files in another folder
+```
+
+The first start writes `server.txt` in the folder it runs in, with a note on every setting; change it and start again:
+
+| Setting | |
+|---|---|
+| `name`, `motd` | The server's name and the message players get when they join |
+| `port` | 27615 unless changed; players add `:port` to the address for any other |
+| `max_players` | 1 to 64 |
+| `password` | The server's password; empty lets anyone in |
+| `require_name_password` | `true` makes every player set a password for their name |
+| `gamemode` | `survival` or `creative` |
+| `monsters`, `pvp` | `true` or `false` |
+| `day_length` | Seconds in a day; `0` stops the time of day |
+| `world` | The world file, `<world>.vgs` in the folder. A new one is made if it does not exist, with: |
+| `world_type`, `world_size`, `seed` | `inland`, `island`, `floating` or `flat`; `small`, `medium` or `large`; a number or `random` |
+| `autosave_minutes` | How often the world is saved (it also saves when the server stops) |
+| `ops` | Names, separated by commas, who may use commands in the chat |
+
+Commands, typed in the server's terminal or in the chat with `/` by an op (anyone may use `/list`, `/seed` and `/password`): `help`, `list`, `say <text>`, `kick <name>`, `ban <name>`, `unban <name>`, `gamemode <survival|creative> [name]` (without a name in the terminal it changes everyone and the setting), `time <day|noon|night|midnight|0-1>`, `tp <name> <other name | x y z>` (`~` counts from where they are: `tp Bob ~ ~10 ~`), `summon <pig|cow|chicken|sheep|zombie|skeleton|spider> [name]`, `pvp <on|off>`, `monsters <on|off>`, `op <name>`, `deop <name>`, `save`, `stop`, and in the terminal only `resetpassword <name>`, which frees a name whose password was forgotten. Ctrl+C saves and stops too.
+
+Files in the server's folder: `server.txt`, the world (`world.vgs`: an ordinary jurtgame save, so a world from the game's save folder can be copied in and served, and the other way round), `players/<name>.dat` (where each player was and what they had), `players/<name>.pw` (the salted hash of a name's password), `banned.txt`.
+
+Players outside your network need your public address and the server's port (TCP 27615 by default) forwarded to the server's computer on your router. Passwords travel as typed, like everything else the game sends, so for a public server use `wss` (below), which encrypts them.
+
+### Browser players
+
+The same port also speaks WebSocket and serves web pages, so browsers can play on a server. Put the browser version in a folder named `web` inside the server's folder (build it with `packaging/build-web.sh <server folder>/web`, see [Building](#building)). Then players open `http://<the server's address>:27615` in their browser: the game loads from the server, with the address already filled in, and plays like the downloaded one (except that it cannot save worlds of its own to disk, see [Web](#web-play-in-a-browser)).
+
+A page must be opened with `http://` for this: a page on `https://` (such as https://jurtbox.com/play/) may only connect to encrypted `wss://` servers, which the browser requires a real certificate for. To make a public server joinable from https pages, give it a domain and put a reverse proxy that handles the certificate in front of it. With Caddy that is the whole configuration, and certificates come by themselves:
+
+```
+play.example.com {
+    reverse_proxy 127.0.0.1:27615
+}
+```
+
+Browser players then type `play.example.com` as the address, from the browser game on any website. The downloaded game speaks plain TCP and does not go through the proxy: it joins at the server's own port (`play.example.com:27615`), so keep that port reachable too.
+
+For testing without typing, `JURTGAME_JOIN=127.0.0.1 JURTGAME_NAME=Alice JURTGAME_PASSWORD=secret` joins a server as soon as the game starts, and `JURTGAME_CHAT="hello"` says something once in (with `JURTGAME_SHOT`, screenshots work online too).
 
 ## Desktop
 
@@ -79,7 +141,8 @@ Controls on desktop: mouse to look (the cursor is locked while playing), left cl
 
 ## Web (play in a browser)
 
-Play at https://jurtbox.com/play/. To build it yourself, see [Building](#building).
+Play at https://jurtbox.com/play/. To build it yourself, see [Building](#building). Online play works from a server's own
+page, or with a `wss` server (see [Browser players](#browser-players)).
 
 In a browser:
 - Worlds and settings are kept in the browser's storage for that website (IndexedDB). Clearing the site's data deletes them, and each browser and each website address has its own worlds. Storage is roomy (a large world is about 8 MB) but if it is full the page says so.
@@ -93,8 +156,10 @@ In a browser:
 
 Everything is built with Rust (`rustup`). `Cargo.toml` sets the version, which Android shows in the app info.
 
-**Desktop**, for the computer you are on: `cargo build --release` makes `target/release/jurtgame`
-(`jurtgame.exe` on Windows). For other systems, add the target with `rustup target add <target>` and
+**Desktop**, for the computer you are on: `cargo build --release` makes `target/release/jurtgame` and the
+server, `target/release/jurtgame-server` (`.exe` on Windows). `cargo build --release --bin jurtgame` builds
+only the game. The release file for a server is the same target with `server` in the name, for example
+`jurtgame-server-linux-x64`. For other systems, add the target with `rustup target add <target>` and
 build with `cargo build --release --target <target>`; cross-compiling also needs a linker for that
 system (for example zig through `cargo-zigbuild`, or MinGW for Windows).
 
@@ -117,8 +182,8 @@ other. The APK appears in `target/android-artifacts/release/apk/`. It is signed 
 be installed over older ones.
 
 **Web**: `packaging/build-web.sh some-folder` (needs `rustup target add wasm32-unknown-unknown`)
-builds the browser version into that folder: `index.html`, `jurtgame.wasm`, `gl.js`, `storage.js`
-and `audio.js`. Upload the folder's contents to any static web host. Opening `index.html` straight
+builds the browser version into that folder: `index.html`, `jurtgame.wasm`, `gl.js`, `storage.js`,
+`net.js` (online play) and `audio.js`. Upload the folder's contents to any static web host. Opening `index.html` straight
 from disk does not work (browsers block it); to try it locally, run `python3 -m http.server` in the
 folder and open http://localhost:8000.
 

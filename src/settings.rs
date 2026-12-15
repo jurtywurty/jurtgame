@@ -57,7 +57,7 @@ pub const CONTROLS_TAB: usize = 3;
 /// Bindings shown on one page of the CONTROLS tab.
 const BINDS_PER_PAGE: usize = 7;
 
-#[derive(Clone, Copy)]
+#[derive(Clone)]
 pub struct Settings {
     pub open: bool,
     /// Index into `TABS`.
@@ -97,6 +97,9 @@ pub struct Settings {
     pub binds_page: usize,
     /// The action waiting for a key or mouse button to bind it to.
     pub capture: Option<Action>,
+    /// Online play: the name others see and the last server joined.
+    pub player_name: String,
+    pub server_address: String,
 }
 
 impl Default for Settings {
@@ -125,6 +128,8 @@ impl Default for Settings {
             binds: Binds::default(),
             binds_page: 0,
             capture: None,
+            player_name: String::new(),
+            server_address: String::new(),
         }
     }
 }
@@ -338,6 +343,8 @@ impl Settings {
             format!("god_rays={}", b(self.fx.rays)),
             format!("bloom={}", b(self.fx.bloom)),
             format!("colour_grading={}", b(self.fx.grade)),
+            format!("name={}", self.player_name),
+            format!("server={}", self.server_address),
         ]
         .join("\n")
             + "\n"
@@ -412,6 +419,8 @@ impl Settings {
                 "god_rays" => s.fx.rays = flag.unwrap_or(s.fx.rays),
                 "bloom" => s.fx.bloom = flag.unwrap_or(s.fx.bloom),
                 "colour_grading" => s.fx.grade = flag.unwrap_or(s.fx.grade),
+                "name" if crate::net::valid_name(v) => s.player_name = v.into(),
+                "server" => s.server_address = v.chars().filter(|c| c.is_ascii_graphic()).take(64).collect(),
                 _ => {}
             }
         }
