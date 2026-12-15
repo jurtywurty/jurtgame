@@ -5,7 +5,7 @@ A fork of velvetgame by velvet, maintained by jurtling.
 A small voxel sandbox in Rust, inspired by ClassiCube and written from scratch. Dig, build,
 craft and survive the night on Windows, Linux, Android or in your browser. There is no multiplayer.
 
-**Play in your browser:** https://jurtbox.com/play/ · **Download:** https://jurtbox.com or the
+**Play in your browser:** https://jurtgame.jurtbox.com/play/ · **Download:** https://jurtgame.jurtbox.com or the
 [Releases page](https://github.com/jurtywurty/jurtgame/releases/latest)
 
 ## Features
