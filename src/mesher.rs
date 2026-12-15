@@ -229,11 +229,22 @@ fn liquid(m: &mut MeshData, hood: &Hood, light: &Region, [lx, y, lz]: [i32; 3], 
     let h = liquid_height(kind, level, covered);
     let look = kind.block(0);
     for (face, (n, shade, corners)) in FACES.iter().enumerate() {
-        let next = hood.get(lx + n[0], y + n[1], lz + n[2]);
-        if same(next) || next.opaque() || (face == 3 && y == 0) {
+        let (nx, ny, nz) = (lx + n[0], y + n[1], lz + n[2]);
+        let next = hood.get(nx, ny, nz);
+        if next.opaque() || (face == 3 && y == 0) {
             continue;
         }
-        let ps = corners.map(|c| [c[0], c[1] * h, c[2]]);
+        // Beside more of the same liquid, only the part of the side above the neighbour's
+        // surface shows (a source next to lower, flowing liquid); none if it is as high.
+        let mut bottom = 0.0;
+        if same(next) {
+            let Some((_, nl)) = next.liquid() else { continue };
+            bottom = liquid_height(kind, nl, same(hood.get(nx, ny + 1, nz)));
+            if n[1] != 0 || bottom >= h - 0.001 {
+                continue;
+            }
+        }
+        let ps = corners.map(|c| [c[0], if c[1] > 0.5 { h } else { bottom }, c[2]]);
         let pos = ps.map(|p| [at[0] + p[0], at[1] + p[1], at[2] + p[2]]);
         let uvs = ps.map(|p| textures::uv(look, face, p));
         let l = light_bytes(light.get(lx + n[0], y + n[1], lz + n[2]).max(light.get(lx, y, lz)));
@@ -483,5 +494,29 @@ mod tests {
         assert!(faces > 1000);
         // Generous, for slow test machines; a chunk takes a few milliseconds here.
         assert!(each < 200.0, "{each} ms per chunk");
+    }
+
+    #[test]
+    fn lava_beside_lower_lava_has_a_side() {
+        let mut w = World::empty(32, 32);
+        for x in 0..16 {
+            for z in 0..16 {
+                w.set(x, 0, z, Block::Stone);
+            }
+        }
+        // A source, and lava that has flowed two steps from it, one block over in +x.
+        w.set(5, 1, 5, Block::Lava);
+        w.set(6, 1, 5, Block::Lava2);
+        let b = build(&w.hood(0, 0));
+        let low = 1.0 + liquid_height(Liquid::Lava, 2, false);
+        let high = 1.0 + liquid_height(Liquid::Lava, 0, false);
+        // The source's +x side, from the flowing lava's surface up to its own.
+        let side: Vec<_> = b.solid.iter().flat_map(|m| &m.vertices).filter(|v| v.pos[0] == 6.0 && v.info[0] == 2 && v.pos[2] >= 5.0 && v.pos[2] <= 6.0).map(|v| v.pos[1]).collect();
+        assert_eq!(side.len(), 4, "{side:?}");
+        assert!(side.iter().all(|y| (y - low).abs() < 1e-4 || (y - high).abs() < 1e-4), "{side:?}");
+        // Two sources side by side still hide the face between them.
+        w.set(6, 1, 5, Block::Lava);
+        let b = build(&w.hood(0, 0));
+        assert!(!b.solid.iter().flat_map(|m| &m.vertices).any(|v| v.pos[0] == 6.0 && v.info[0] == 2 && v.pos[2] >= 5.0 && v.pos[2] <= 6.0));
     }
 }

@@ -122,19 +122,23 @@ pub enum Sfx {
     Mob(Kind, Voice),
 }
 
-/// How loud each effect is, before distance and the volume setting.
+/// How loud each effect plays, before distance and the volume setting. Every sound is
+/// made equally loud to the ear (see `finish`), so these alone set the mix: quiet for what
+/// happens all the time (footsteps, digging), loud for what needs noticing (getting hurt).
 fn loudness(s: Sfx) -> f32 {
     match s {
-        Sfx::Step(_) => 0.28,
+        Sfx::Click | Sfx::Swing | Sfx::LavaPop => 0.3,
+        Sfx::Step(_) | Sfx::Paddle => 0.35,
+        Sfx::Pickup | Sfx::Swim | Sfx::Throw => 0.4,
         Sfx::Dig(_) => 0.45,
-        Sfx::Place(_) => 0.6,
-        Sfx::Break(_) => 0.75,
-        Sfx::Click => 0.35,
-        Sfx::Swim | Sfx::Paddle => 0.4,
-        Sfx::LavaPop => 0.5,
-        Sfx::Mob(_, Voice::Idle) => 0.55,
-        Sfx::Pickup => 0.45,
-        _ => 0.7,
+        Sfx::Craft | Sfx::Bubbles | Sfx::Fizz | Sfx::ArrowHit | Sfx::Mob(_, Voice::Idle) => 0.5,
+        Sfx::Place(_) | Sfx::Land | Sfx::Eat | Sfx::BowShoot => 0.55,
+        Sfx::BucketFill | Sfx::BucketEmpty | Sfx::LavaFill | Sfx::LavaEmpty => 0.55,
+        Sfx::DoorOpen | Sfx::DoorClose | Sfx::ChestOpen | Sfx::ChestClose | Sfx::Burn => 0.6,
+        Sfx::Break(_) | Sfx::Hit | Sfx::Splash | Sfx::Mob(_, Voice::Hurt) => 0.65,
+        Sfx::Mob(_, Voice::Death) | Sfx::ToolBreak => 0.75,
+        Sfx::Hurt => 0.8,
+        Sfx::Death => 0.85,
     }
 }
 
@@ -293,22 +297,63 @@ impl Grains {
     }
 }
 
-/// Peak 0.9, short fades at both ends so nothing clicks.
-fn finish(mut s: Vec<f32>) -> Vec<f32> {
-    let peak = s.iter().fold(0.0f32, |m, v| m.max(v.abs()));
-    if peak > 0.0 {
-        for v in &mut s {
-            *v *= 0.9 / peak;
-        }
+/// How loud a sound seems: the loudest 50 ms of it, with the low end (which ears hear
+/// less) filtered out and the 2-5 kHz range (which they hear most) lifted.
+fn perceived(s: &[f32]) -> f32 {
+    let mut hp = Filter::high(200.0, 0.7);
+    let mut presence = Filter::band(3200.0, 0.8);
+    let w: Vec<f32> = s.iter().map(|x| {
+        let y = hp.run(*x);
+        y + 0.6 * presence.run(y)
+    }).collect();
+    let win = samples(0.05).max(1);
+    let mut best = 0.0f32;
+    let mut i = 0;
+    while i < w.len() {
+        let end = (i + win).min(w.len());
+        let rms = (w[i..end].iter().map(|v| v * v).sum::<f32>() / win as f32).sqrt();
+        best = best.max(rms);
+        i += win / 2;
     }
+    best
+}
+
+/// How loud every sound is made, as `perceived` measures it.
+const LEVEL: f32 = 0.18;
+
+/// Makes a sound as loud to the ear as every other (`LEVEL`), so `loudness` alone decides
+/// the mix. Brief peaks that would then go past full scale are rounded off softly instead of
+/// clipping, and the ends fade in and out over two milliseconds so nothing clicks.
+fn finish(mut s: Vec<f32>) -> Vec<f32> {
     let n = s.len();
-    let fade = samples(0.004).min(n / 2);
+    let fade = samples(0.002).min(n / 2);
     for i in 0..fade {
         let k = i as f32 / fade as f32;
         s[i] *= k;
         s[n - 1 - i] *= k;
     }
+    // Twice: the second pass makes up for what rounding off the peaks took away.
+    for _ in 0..2 {
+        let level = perceived(&s);
+        if level > 0.0 {
+            let gain = LEVEL / level;
+            for v in &mut s {
+                *v = limit(*v * gain);
+            }
+        }
+    }
     s
+}
+
+/// Leaves quiet samples alone and bends louder ones smoothly towards 0.95.
+fn limit(x: f32) -> f32 {
+    const KNEE: f32 = 0.7;
+    let a = x.abs();
+    if a <= KNEE {
+        x
+    } else {
+        x.signum() * (KNEE + (0.95 - KNEE) * ((a - KNEE) / (0.95 - KNEE)).tanh())
+    }
 }
 
 /// A buzzy source (sawtooth) at `freq` Hz; `phase` carries on between samples.
@@ -916,7 +961,10 @@ mod tests {
             assert!(!variants.is_empty(), "{sfx:?}");
             for v in variants {
                 assert!(v.len() > 100 && v.len() < samples(1.5), "{sfx:?} is {} samples", v.len());
-                assert!(v.iter().all(|s| s.is_finite() && s.abs() <= 0.91), "{sfx:?} clips or breaks");
+                assert!(v.iter().all(|s| s.is_finite() && s.abs() <= 0.95), "{sfx:?} clips or breaks");
+                // Balanced: every sound within 2 dB of the same loudness.
+                let db = 20.0 * (perceived(v) / LEVEL).log10();
+                assert!(db.abs() < 2.0, "{sfx:?} is {db:.1} dB off");
                 // Audible, not silence.
                 assert!(v.iter().map(|s| s * s).sum::<f32>() / v.len() as f32 > 1e-4, "{sfx:?} is silent");
                 total += v.len();
@@ -934,6 +982,16 @@ mod tests {
         let b = &lib.iter().find(|(s, _)| *s == Sfx::Break(Material::Wool)).unwrap().1[0];
         assert_ne!(a.len(), 0);
         assert_ne!(a, b);
+    }
+
+    #[test]
+    #[ignore]
+    fn print_levels() {
+        for (sfx, v) in library() {
+            let l: f32 = v.iter().map(|x| perceived(x)).sum::<f32>() / v.len() as f32;
+            let peak = v.iter().flatten().fold(0.0f32, |m, x| m.max(x.abs()));
+            eprintln!("{:6.1} dB  peak {peak:.2}  x{:.2}  {sfx:?}", 20.0 * (l / LEVEL).log10(), loudness(sfx));
+        }
     }
 
     #[test]

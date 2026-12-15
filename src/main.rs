@@ -36,8 +36,8 @@ use rainbow::{draw_line, draw_rectangle, draw_rectangle_lines, draw_text};
 use settings::{Bridge, FpsLimit, Settings};
 use world::{Block, World, WorldType, CHUNK, EYE, H};
 
-/// Shown on the main menu and in the debug overlay.
-const VERSION: &str = "1.1";
+/// Shown on the main menu and in the debug overlay; set in Cargo.toml.
+const VERSION: &str = env!("CARGO_PKG_VERSION");
 /// PC builds use mouse and keyboard; Android keeps the touch controls.
 const PC: bool = !cfg!(target_os = "android");
 /// Phones and browsers close the game their own way.
@@ -634,6 +634,9 @@ fn draw_hax(hax: &Hax, rainbow: bool, survival: bool) {
     }
 }
 
+/// The lava source of the "build" scene, its height above the ground.
+const LAVA_STEP: [i32; 3] = [54, 2, 47];
+
 /// The "build" dev scene (see `JURTGAME_SCENE`), on flat ground at height `g`.
 fn demo_build(w: &mut World, g: i32, save: &mut SurvivalSave) {
     let mut set = |x: i32, y: i32, z: i32, b: Block| {
@@ -671,6 +674,9 @@ fn demo_build(w: &mut World, g: i32, save: &mut SurvivalSave) {
         set(62, y, 54, Block::LadderZp);
     }
     set(59, g + 2, 56, Block::SignXp);
+    // A lava source on a stone step; the scene starts it flowing (see LAVA_STEP).
+    set(54, g + 1, 47, Block::Stone);
+    set(LAVA_STEP[0], g + LAVA_STEP[1], LAVA_STEP[2], Block::Lava);
     w.changes.clear();
     save.signs.push(([59, g + 2, 56], ["WELCOME".into(), "TO THE".into(), "JURT HUT".into(), String::new()]));
     save.boats.push(([55.5, g as f32 + 0.85, 59.5], 0.3));
@@ -1418,22 +1424,28 @@ async fn main() {
                     // "build": water, lava, a hut with a door, torches, a ladder, a sign and
                     // a boat, for looking at light and liquids.
                     let mut build = SurvivalSave::new(GameMode::Survival, spawn);
-                    let built = matches!(name.as_str(), "build" | "swim" | "boat" | "hut");
+                    let built = matches!(name.as_str(), "build" | "swim" | "boat" | "hut" | "lava");
                     if built {
                         demo_build(&mut w, ground, &mut build);
                     }
                     let pl = save::Player { pos: spawn, yaw: 0.6, pitch: -0.25, time: settings.time, hotbar: DEFAULT_HOTBAR, selected: 1, survival: build };
                     enter_world!(0, w, pl);
                     slot = None;
+                    if built {
+                        // Entering a world settles its liquids; this one flows down its step.
+                        world.changes.push([LAVA_STEP[0], ground + LAVA_STEP[1], LAVA_STEP[2]]);
+                    }
                     if !built {
                         game.demo(&name, &world, pos, yaw);
                     }
-                    // "swim" is under the pool's water; "controls" opens that settings
+                    // "swim" is under the pool's water; "lava" looks at lava flowing down a
+                    // step; "controls" opens that settings
                     // tab; "creative" shows the creative item list.
                     match name.as_str() {
                         "swim" => (pos, pitch) = ([54.5, ground as f32 - 0.9, 58.5], 0.1),
                         "boat" => (pos, yaw, pitch) = ([52.5, ground as f32 + 1.0, 56.5], 0.785, -0.45),
                         "hut" => (pos, yaw, pitch) = ([64.3, ground as f32 + 1.0, 59.3], 3.6, -0.15),
+                        "lava" => (pos, yaw, pitch) = ([58.5, ground as f32 + 2.0, 52.5], -2.2, -0.35),
                         "controls" => (settings.open, settings.tab) = (true, settings::CONTROLS_TAB),
                         "creative" => {
                             game.mode = GameMode::Creative;
