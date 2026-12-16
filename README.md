@@ -79,13 +79,13 @@ HACKS (top left): scaffold, speed, gravity, noclip fly, and a HUD tab with a cli
 
 ## Skins
 
-SKIN on the main menu (and on the MULTIPLAYER screen) takes a skin file in the standard Minecraft layout: a PNG of 64 x 64 pixels, or 64 x 32 for the older layout, including the outer layer (hat, jacket, sleeves). No skins come with the game; use your own files. Slim (3 pixel) arms are detected from the file, and ARMS switches between slim and wide.
+SKIN on the main menu (and on the MULTIPLAYER screen) takes a skin file in the standard Minecraft layout: a PNG of 64 x 64 pixels, or 64 x 32 for the older layout, including the outer layer (hat, jacket, sleeves). Until you import one you wear a plain default skin, its shirt coloured by your name. No Minecraft skins come with the game; use your own files. Slim (3 pixel) arms are detected from the file, and ARMS switches between slim and wide.
 
 - **Desktop:** IMPORT lists the skin-sized PNGs in your Downloads folder, or drop one on the window.
 - **Browser:** IMPORT opens the browser's file picker.
 - **Android:** IMPORT lists those in Downloads; the first time, Android asks for permission to see photos and files (if you refuse and it stops asking, allow it in the app's settings).
 
-You see your skin on your arm when your hand is empty, and on your whole body with V (or SETTINGS > DISPLAY > CAMERA). Online, the others see it too; players without one keep the standard model. Skins need jurtgame 1.1.2 on both the players' and the server's side.
+You see your skin on your arm when your hand is empty, and on your whole body with V (or SETTINGS > DISPLAY > CAMERA). Online, the others see it too. Imported skins need jurtgame 1.1.2 on both the players' and the server's side.
 
 ## Multiplayer
 

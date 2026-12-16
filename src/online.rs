@@ -27,7 +27,8 @@ pub struct Other {
     shown: Vec3,
     yaw: f32,
     pitch: f32,
-    colour: [f32; 3],
+    /// Worn unless they have a skin of their own: its shirt colour follows their name.
+    plain: Arc<Skin>,
 }
 
 /// Something the main loop has to act on.
@@ -376,10 +377,10 @@ impl Online {
         self.others.retain(|id, _| seen.contains(id));
         for (id, st) in s.players {
             let name = self.names.get(&id).cloned().unwrap_or_else(|| "?".into());
-            let o = self.others.entry(id).or_insert_with(|| Other { colour: colour_of(&name), name: name.clone(), state: st, shown: st.pos, yaw: st.yaw, pitch: st.pitch });
+            let o = self.others.entry(id).or_insert_with(|| Other { plain: Arc::new(Skin::plain(colour_of(&name))), name: name.clone(), state: st, shown: st.pos, yaw: st.yaw, pitch: st.pitch });
             o.state = st;
             if o.name != name {
-                (o.name, o.colour) = (name.clone(), colour_of(&name));
+                (o.name, o.plain) = (name.clone(), Arc::new(Skin::plain(colour_of(&name))));
             }
         }
     }
@@ -511,7 +512,7 @@ impl Online {
         let mut out = vec![];
         let inside = |o: &Other| vec2(o.shown.x - eye.x, o.shown.z - eye.z).length() < 0.6 && (eye.y - o.shown.y).abs() < 2.0;
         for (id, o) in self.others.iter().filter(|(_, o)| !o.state.dead && !inside(o)) {
-            out.extend(mobs::person_props(o.shown, o.yaw, o.pitch, o.state.stride, o.colour, o.state.held, o.state.hurt, o.state.boat.is_some(), self.skins.get(id)));
+            out.extend(mobs::person_props(o.shown, o.yaw, o.pitch, o.state.stride, o.state.held, o.state.hurt, o.state.boat.is_some(), self.skins.get(id).unwrap_or(&o.plain)));
         }
         out
     }

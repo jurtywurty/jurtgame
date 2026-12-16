@@ -1,7 +1,8 @@
 //! Player skins in the standard 64 x 64 layout (64 x 32 files of the older layout are
 //! converted), with arms 4 pixels wide or, for slim skins, 3.
 //!
-//! Only the player's own files are used: none come with the game. A skin is kept and sent
+//! The game's own files hold no skins: a player without an imported one wears a plain skin
+//! painted here, and imports are the player's own files. A skin is kept and sent
 //! to other players as its raw pixels, so nobody has to decode another player's image.
 
 use std::sync::Arc;
@@ -72,6 +73,66 @@ impl Skin {
     fn new(rgba: Vec<u8>, slim: bool) -> Skin {
         let key = hash(&rgba) ^ slim as u64;
         Skin { rgba, slim, key }
+    }
+
+    /// What a player wears until they import a skin: short brown hair, a shirt of this
+    /// colour (0 to 1), dark trousers and brown shoes.
+    pub fn plain(shirt: [f32; 3]) -> Skin {
+        const SKIN: [u8; 3] = [219, 168, 128];
+        const HAIR: [u8; 3] = [61, 41, 26];
+        const TROUSERS: [u8; 3] = [56, 61, 77];
+        const SHOES: [u8; 3] = [82, 51, 28];
+        let shirt = shirt.map(|c| (c * 255.0) as u8);
+        let dim = |c: [u8; 3]| c.map(|v| (v as u16 * 7 / 10) as u8);
+        let mut rgba = vec![0u8; PIXELS];
+        let mut fill = |x: usize, y: usize, w: usize, h: usize, c: [u8; 3]| {
+            for py in y..y + h {
+                for px in x..x + w {
+                    rgba[pixel(px, py)..][..4].copy_from_slice(&[c[0], c[1], c[2], 255]);
+                }
+            }
+        };
+
+        // Head: hair on top, down the back and round the sides above the ears.
+        let [back, front, top, bottom, left, right] = faces(0, 0, 8, 8, 8);
+        for (f, hair) in [(back, 6), (front, 2), (top, 8), (bottom, 0), (left, 3), (right, 3)] {
+            fill(f.0, f.1, f.2, f.3, SKIN);
+            fill(f.0, f.1, f.2, hair, HAIR);
+        }
+        // Eyes and mouth.
+        for (x, c) in [(1, [242, 242, 242]), (2, [51, 77, 115]), (5, [51, 77, 115]), (6, [242, 242, 242])] {
+            fill(front.0 + x, front.1 + 4, 1, 1, c);
+        }
+        fill(front.0 + 3, front.1 + 6, 2, 1, dim(SKIN));
+
+        // Body: the shirt, open a little at the neck, with a darker hem.
+        for (i, f) in faces(16, 16, 8, 12, 4).into_iter().enumerate() {
+            fill(f.0, f.1, f.2, f.3, shirt);
+            // The top and bottom have no hem.
+            if i != 2 && i != 3 {
+                fill(f.0, f.1 + f.3 - 1, f.2, 1, dim(shirt));
+            }
+            if i == 1 {
+                fill(f.0 + 3, f.1, 2, 1, SKIN);
+            }
+        }
+
+        // Arms in short sleeves, legs in trousers and shoes.
+        for (arm, leg) in [((40, 16), (0, 16)), ((32, 48), (16, 48))] {
+            for (i, f) in faces(arm.0, arm.1, 4, 12, 4).into_iter().enumerate() {
+                fill(f.0, f.1, f.2, f.3, if i == 2 { shirt } else { SKIN });
+                if i != 2 && i != 3 {
+                    fill(f.0, f.1, f.2, 5, shirt);
+                }
+            }
+            for (i, f) in faces(leg.0, leg.1, 4, 12, 4).into_iter().enumerate() {
+                fill(f.0, f.1, f.2, f.3, if i == 3 { SHOES } else { TROUSERS });
+                if i != 2 && i != 3 {
+                    fill(f.0, f.1 + f.3 - 2, f.2, 2, SHOES);
+                }
+            }
+        }
+        Skin::new(rgba, false)
     }
 
     /// From an image of `w` x `h` pixels.
@@ -208,6 +269,16 @@ mod tests {
         let s = Skin::from_pixels(64, 64, &vec![0; PIXELS]).unwrap();
         assert_eq!(get(&s, 8, 8)[3], 255);
         assert_eq!(get(&s, 40, 8)[3], 0);
+    }
+
+    #[test]
+    fn the_plain_skin_is_whole_and_wears_the_colour() {
+        let s = Skin::plain([1.0, 0.0, 0.0]);
+        // Importing it would change nothing: every part of the body is painted.
+        assert_eq!(Skin::from_pixels(64, 64, &s.rgba).as_ref(), Ok(&s));
+        assert_eq!(get(&s, 20, 24), [255, 0, 0, 255]);
+        assert_eq!(get(&s, 40, 8)[3], 0, "no hat");
+        assert_ne!(s.key, Skin::plain([0.0, 0.0, 1.0]).key);
     }
 
     #[test]

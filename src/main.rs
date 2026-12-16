@@ -410,9 +410,14 @@ fn halves(r: Rect) -> [Rect; 2] {
     [Rect::new(r.x, r.y, w, r.h), Rect::new(r.x + r.w - w, r.y, w, r.h)]
 }
 
-/// The SKIN screen's buttons: import, arm width, remove, back.
-fn skin_buttons() -> [Rect; 4] {
+/// The SKIN screen's buttons: import, arm width, remove, back. Without an imported skin
+/// (`own` false) there are only the first and last, each a whole row.
+fn skin_buttons(own: bool) -> [Rect; 4] {
     let r = menu_rows(6, 0.2);
+    if !own {
+        let nowhere = Rect::new(-1.0, -1.0, 0.0, 0.0);
+        return [r[4], nowhere, nowhere, r[5]];
+    }
     let ([a, b], [c, d]) = (halves(r[4]), halves(r[5]));
     [a, b, c, d]
 }
@@ -926,6 +931,8 @@ async fn amain() {
     // The player's skin, its picture for the SKIN screen (with the key it was made from),
     // the screen that one goes back to, and the files listed to choose from.
     let mut my_skin = skin::Skin::load();
+    // What is worn without one, and the name its shirt colour was picked for.
+    let mut plain_skin = (String::new(), Arc::new(skin::Skin::plain(online::colour_of(""))));
     let mut skin_picture: Option<(u64, Texture2D)> = None;
     let mut skin_back = home;
     let mut skin_list: Vec<std::path::PathBuf> = vec![];
@@ -1041,6 +1048,11 @@ async fn amain() {
         let frozen = paused || settings.open || hax.open || inventory_open || game.dead || editing || chatting;
         let dt = if frozen { 0.0 } else { get_frame_time().min(0.05) * hax.time_scale() };
         let ui = layout();
+        // The name online if there is a server, so the others see the same shirt.
+        let name = online.as_ref().map_or(&settings.player_name, |o| &o.name);
+        if plain_skin.0 != *name {
+            plain_skin = (name.clone(), Arc::new(skin::Skin::plain(online::colour_of(name))));
+        }
         if mode != Mode::Play {
             set_grab(&mut grabbed, false);
         }
@@ -1352,7 +1364,7 @@ async fn amain() {
                     }
                 }
                 Page::Skin => {
-                    let [import, model, remove, back] = skin_buttons();
+                    let [import, model, remove, back] = skin_buttons(my_skin.is_some());
                     if hit(&import) {
                         if cfg!(target_arch = "wasm32") {
                             platform::pick_file();
@@ -1620,20 +1632,16 @@ async fn amain() {
                 Page::Skin => {
                     label("SKIN", sw / 2.0, sh * 0.13, sh * 0.09, sw * 0.9);
                     let px = sh * 0.44 / 32.0;
-                    match &my_skin {
-                        Some(s) => {
-                            if skin_picture.as_ref().map(|p| p.0) != Some(s.key) {
-                                let t = Texture2D::from_rgba8(skin::SIZE as u16, skin::SIZE as u16, &s.rgba);
-                                t.set_filter(FilterMode::Nearest);
-                                skin_picture = Some((s.key, t));
-                            }
-                            let t = &skin_picture.as_ref().unwrap().1;
-                            draw_skin(t, s.slim, sw / 2.0 - sh * 0.18, sh * 0.19, px, false);
-                            draw_skin(t, s.slim, sw / 2.0 + sh * 0.18, sh * 0.19, px, true);
-                        }
-                        None => label("NO SKIN: YOU LOOK LIKE THE STANDARD PLAYER", sw / 2.0, sh * 0.4, sh * 0.04, sw * 0.9),
+                    let worn = my_skin.as_ref().unwrap_or(&plain_skin.1);
+                    if skin_picture.as_ref().map(|p| p.0) != Some(worn.key) {
+                        let t = Texture2D::from_rgba8(skin::SIZE as u16, skin::SIZE as u16, &worn.rgba);
+                        t.set_filter(FilterMode::Nearest);
+                        skin_picture = Some((worn.key, t));
                     }
-                    let [import, model, remove, back] = skin_buttons();
+                    let t = &skin_picture.as_ref().unwrap().1;
+                    draw_skin(t, worn.slim, sw / 2.0 - sh * 0.18, sh * 0.19, px, false);
+                    draw_skin(t, worn.slim, sw / 2.0 + sh * 0.18, sh * 0.19, px, true);
+                    let [import, model, remove, back] = skin_buttons(my_skin.is_some());
                     velvet_button(import, "IMPORT");
                     velvet_button(back, "BACK");
                     if let Some(s) = &my_skin {
@@ -2617,7 +2625,8 @@ async fn amain() {
                 let style = hand::Style { spin, tool, size: hax.item_size(), side: hax.side() };
                 (proj * hand.pose(&style), it.mesh_index())
             }),
-            arm: my_skin.clone().filter(|_| held.is_none() && !inventory_open && !game.dead && !outside).map(|s| {
+            arm: (held.is_none() && !inventory_open && !game.dead && !outside).then(|| {
+                let s = my_skin.as_ref().unwrap_or(&plain_skin.1).clone();
                 let proj = Mat4::perspective_rh_gl(70f32.to_radians(), screen.x / screen.y.max(1.0), 0.05, 20.0);
                 (proj * hand.arm_pose(hax.side()), s)
             }),
@@ -2628,9 +2637,8 @@ async fn amain() {
                     props.extend(o.props(eye));
                 }
                 if outside {
-                    let shirt = online.as_ref().map_or([0.93, 0.35, 0.65], |o| online::colour_of(&o.name));
                     let boat = game.riding.is_some();
-                    props.extend(mobs::person_props(Vec3::from(pos), yaw, pitch, walked, shirt, held, game.hurt > 0.0, boat, my_skin.as_ref()));
+                    props.extend(mobs::person_props(Vec3::from(pos), yaw, pitch, walked, held, game.hurt > 0.0, boat, my_skin.as_ref().unwrap_or(&plain_skin.1)));
                 }
                 for p in &mut props {
                     let (s, b) = renderer.light_at(p.cell[0], p.cell[1], p.cell[2]);

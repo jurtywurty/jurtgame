@@ -735,9 +735,7 @@ struct Models {
     parts: Vec<Vec<Part>>,
     arrow: usize,
     boat: usize,
-    /// Other players: the shirt (drawn tinted with their colour) comes first.
-    person: Vec<Part>,
-    /// The same parts in the same order, textured by a skin: [wide arms, slim arms].
+    /// Players, textured by a skin: [wide arms, slim arms].
     skinned: [Vec<Part>; 2],
 }
 
@@ -775,8 +773,8 @@ fn skin_box(m: &mut MeshData, lo: [f32; 3], hi: [f32; 3], uv: (usize, usize), si
     }
 }
 
-/// The parts of a skinned player, adding their meshes: body, head, right and left legs and
-/// arms in the order of the plain model's.
+/// The parts of a player, adding their meshes: body, head, right and left legs and
+/// arms: `person_props` counts on that order.
 fn skinned_parts(meshes: &mut Vec<MeshData>, slim: bool) -> Vec<Part> {
     // A layer of the body and the outer layer just over it.
     let mut part = |lo: [f32; 3], hi: [f32; 3], size: (usize, usize, usize), uv: (usize, usize), over: (usize, usize), out: f32, pivot: [f32; 3], swing: Swing| {
@@ -965,32 +963,8 @@ fn models() -> &'static Models {
             ([0.67, 0.08, -0.42], [0.75, 0.45, 0.42], wood),
             ([-0.1, 0.08, -0.42], [0.1, 0.25, 0.42], dark),
         ]);
-        let skin = [0.86, 0.66, 0.5];
-        let hair = [0.24, 0.16, 0.1];
-        let shirt = add(&[([-0.13, 0.0, -0.24], [0.13, 0.7, 0.24], [0.9, 0.9, 0.9]), ([-0.135, 0.0, -0.245], [0.135, 0.06, 0.245], [0.45, 0.45, 0.45])]);
-        let head = add(&[
-            ([-0.22, 0.0, -0.22], [0.22, 0.44, 0.22], skin),
-            // Hair over the top and the back, and a fringe.
-            ([-0.24, 0.36, -0.24], [0.2, 0.48, 0.24], hair),
-            ([-0.24, 0.1, -0.24], [-0.16, 0.48, 0.24], hair),
-            ([0.12, 0.36, -0.23], [0.23, 0.42, 0.05], hair),
-            ([0.22, 0.2, -0.14], [0.23, 0.28, -0.06], [0.95, 0.95, 0.95]),
-            ([0.22, 0.2, 0.06], [0.23, 0.28, 0.14], [0.95, 0.95, 0.95]),
-            ([0.225, 0.2, -0.11], [0.235, 0.27, -0.07], [0.2, 0.3, 0.45]),
-            ([0.225, 0.2, 0.07], [0.235, 0.27, 0.11], [0.2, 0.3, 0.45]),
-        ]);
-        let arm = add(&[([-0.09, -0.66, -0.09], [0.09, 0.0, 0.09], skin), ([-0.095, -0.2, -0.095], [0.095, 0.0, 0.095], [0.75, 0.75, 0.75])]);
-        let leg = add(&[([-0.11, -0.75, -0.11], [0.11, 0.0, 0.11], [0.22, 0.24, 0.3]), ([-0.115, -0.75, -0.115], [0.16, -0.62, 0.115], [0.32, 0.2, 0.11])]);
-        let person = vec![
-            p(shirt, [0.0, 0.75, 0.0], Swing::Still),
-            p(head, [0.0, 1.45, 0.0], Swing::Still),
-            p(leg, [0.0, 0.75, -0.12], Swing::Leg(false)),
-            p(leg, [0.0, 0.75, 0.12], Swing::Leg(true)),
-            p(arm, [0.0, 1.42, -0.33], Swing::Leg(true)),
-            p(arm, [0.0, 1.42, 0.33], Swing::Leg(false)),
-        ];
         let skinned = [skinned_parts(&mut meshes, false), skinned_parts(&mut meshes, true)];
-        Models { meshes, parts, arrow, boat, person, skinned }
+        Models { meshes, parts, arrow, boat, skinned }
     })
 }
 
@@ -1066,19 +1040,14 @@ impl Mobs {
 }
 
 /// A player, seen from outside: where they stand, which way they face and look, how
-/// far they have walked (for the stride), their shirt colour and what they hold. The head
+/// far they have walked (for the stride), what they hold and the skin they wear. The head
 /// turns up and down with the look; the right arm reaches forward with something in hand.
-/// With a skin the model has a skin's proportions; without, the plain one in their colour.
 #[allow(clippy::too_many_arguments)]
-pub fn person_props(pos: Vec3, yaw: f32, pitch: f32, stride: f32, shirt: [f32; 3], held: Option<Item>, hurt: bool, sitting: bool, skin: Option<&Arc<Skin>>) -> Vec<Prop> {
-    let models = models();
-    let (parts, hip, fist) = match skin {
-        Some(s) => (&models.skinned[s.slim as usize], 0.48, -9.0 * PIXEL),
-        None => (&models.person, 0.55, -0.62),
-    };
-    let base = Mat4::from_translation(pos - vec3(0.0, if sitting { hip } else { 0.0 }, 0.0)) * Mat4::from_rotation_y(-yaw);
+pub fn person_props(pos: Vec3, yaw: f32, pitch: f32, stride: f32, held: Option<Item>, hurt: bool, sitting: bool, skin: &Arc<Skin>) -> Vec<Prop> {
+    let parts = &models().skinned[skin.slim as usize];
+    let base = Mat4::from_translation(pos - vec3(0.0, if sitting { 0.48 } else { 0.0 }, 0.0)) * Mat4::from_rotation_y(-yaw);
     let swing = (stride * 2.0).sin();
-    let tint = |t: [f32; 3]| if hurt { [t[0] * 1.6, t[1] * 0.5, t[2] * 0.45] } else { t };
+    let tint = if hurt { [1.6, 0.5, 0.45] } else { [1.0; 3] };
     let mut out = vec![];
     for (i, part) in parts.iter().enumerate() {
         let turn = match (i, part.swing) {
@@ -1090,10 +1059,10 @@ pub fn person_props(pos: Vec3, yaw: f32, pitch: f32, stride: f32, shirt: [f32; 3
             _ => Mat4::IDENTITY,
         };
         let model = base * Mat4::from_translation(part.pivot) * turn;
-        out.push(Prop { mesh: PropMesh::Part(part.mesh), model, tint: tint(if i == 0 && skin.is_none() { shirt } else { [1.0; 3] }), light: [1.0, 0.0], cell: cell_of(pos), skin: skin.cloned() });
+        out.push(Prop { mesh: PropMesh::Part(part.mesh), model, tint, light: [1.0, 0.0], cell: cell_of(pos), skin: Some(skin.clone()) });
         if i == 5 {
             if let Some(item) = held {
-                let hand = model * Mat4::from_translation(vec3(0.0, fist, 0.0)) * Mat4::from_rotation_z(-0.6) * Mat4::from_scale(Vec3::splat(0.3));
+                let hand = model * Mat4::from_translation(vec3(0.0, -9.0 * PIXEL, 0.0)) * Mat4::from_rotation_z(-0.6) * Mat4::from_scale(Vec3::splat(0.3));
                 out.push(Prop { mesh: PropMesh::Held(item.mesh_index()), model: hand, tint: [1.0; 3], light: [1.0, 0.0], cell: cell_of(pos), skin: None });
             }
         }
@@ -1210,7 +1179,7 @@ mod tests {
         copy.drop_item(Stack::one(Item::Thing(Thing::Apple)), Vec3::ZERO, Vec3::ZERO, 0.0);
         assert!(copy.drops.is_empty());
         assert!(matches!(copy.notes[..], [MobNote::Hit { id: i, .. }, MobNote::Drop { .. }] if i == id));
-        assert!(person_props(Vec3::ZERO, 0.0, 0.0, 0.0, [1.0; 3], Some(Item::Thing(Thing::Apple)), false, false, None).len() == 7);
+        assert!(person_props(Vec3::ZERO, 0.0, 0.0, 0.0, Some(Item::Thing(Thing::Apple)), false, false, &Arc::new(Skin::plain([1.0; 3]))).len() == 7);
     }
 
     #[test]
