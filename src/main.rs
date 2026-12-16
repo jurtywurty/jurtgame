@@ -560,6 +560,24 @@ fn velvet_button(r: Rect, text: &str) {
     label(text, r.x + r.w / 2.0, r.y + r.h * 0.66, r.h * 0.5, r.w * 0.92);
 }
 
+/// Whether a typed character means deleting: how Android's keyboard says it. Elsewhere
+/// the Backspace key is read, and any such character is not a second one.
+fn deletes(c: char) -> bool {
+    cfg!(target_os = "android") && c == '\u{8}'
+}
+
+/// On Android the keyboard lies over the lower part of the game, so what is being typed
+/// is shown again along the top.
+fn typing_bar(name: &str, text: &str) {
+    if !cfg!(target_os = "android") {
+        return;
+    }
+    let (sw, sh) = (screen_width(), screen_height());
+    let cursor = if (get_time() * 2.0) as i64 % 2 == 0 { "_" } else { " " };
+    draw_rectangle(0.0, 0.0, sw, sh * 0.11, Color::new(0.08, 0.02, 0.1, 0.95));
+    label(&format!("{name}: {text}{cursor}"), sw / 2.0, sh * 0.075, sh * 0.06, sw * 0.95);
+}
+
 /// Deep wine-to-indigo wash over whatever is behind the menu.
 fn velvet_backdrop() {
     let (sw, sh) = (screen_width(), screen_height());
@@ -1208,6 +1226,10 @@ async fn amain() {
                     };
                     let max = [net::NAME_MAX, 64, 64, 32][f];
                     while let Some(c) = get_char_pressed() {
+                        if deletes(c) {
+                            text.pop();
+                            continue;
+                        }
                         let ok = if f == 0 { c.is_ascii_alphanumeric() || c == '_' } else { c.is_ascii_graphic() };
                         if ok && text.len() < max {
                             text.push(c);
@@ -1234,7 +1256,13 @@ async fn amain() {
                         macroquad::miniquad::window::show_keyboard(false);
                     }
                 }
-                None => while get_char_pressed().is_some() {},
+                None => {
+                    while get_char_pressed().is_some() {}
+                    if keyboard {
+                        keyboard = false;
+                        macroquad::miniquad::window::show_keyboard(false);
+                    }
+                }
             }
             // Joining: connecting, then the world arriving.
             if page == Page::Joining {
@@ -1408,7 +1436,8 @@ async fn amain() {
                     let r = multiplayer_rows(locked);
                     if let Some(p) = tap {
                         field = (0..4).find(|i| r[*i].contains(p));
-                        if field.is_some() && !keyboard {
+                        // Asked for on every tap: the keyboard may have been closed with Back.
+                        if field.is_some() {
                             keyboard = true;
                             macroquad::miniquad::window::show_keyboard(true);
                         }
@@ -1699,6 +1728,9 @@ async fn amain() {
                         label("ADDRESSES LOOK LIKE 192.168.1.20 OR play.example.com:27615", sw / 2.0, sh * 0.915, sh * 0.032, sw * 0.95);
                     }
                     label("YOUR PASSWORD LOCKS YOUR NAME ON THAT SERVER: THE FIRST TIME SETS IT", sw / 2.0, sh * 0.96, sh * 0.032, sw * 0.95);
+                    if let Some(f) = field {
+                        typing_bar(["NAME", "SERVER ADDRESS", "YOUR PASSWORD", "SERVER PASSWORD"][f], values[f]);
+                    }
                 }
                 Page::Skin => {
                     label("SKIN", sw / 2.0, sh * 0.13, sh * 0.09, sw * 0.9);
@@ -1853,7 +1885,11 @@ async fn amain() {
                 macroquad::miniquad::window::show_keyboard(true);
             }
             while let Some(c) = get_char_pressed() {
-                game.type_sign(Some(c), false, false);
+                if deletes(c) {
+                    game.type_sign(None, false, true);
+                } else {
+                    game.type_sign(Some(c), false, false);
+                }
             }
             if is_key_pressed(KeyCode::Backspace) {
                 game.type_sign(None, false, true);
@@ -1872,8 +1908,9 @@ async fn amain() {
             for p in taps {
                 if done.contains(p) {
                     game.sign_edit = None;
-                } else if let Some(i) = lines.iter().position(|r| r.contains(p)) {
-                    if let Some(e) = &mut game.sign_edit {
+                } else {
+                    macroquad::miniquad::window::show_keyboard(true);
+                    if let (Some(i), Some(e)) = (lines.iter().position(|r| r.contains(p)), &mut game.sign_edit) {
                         e.1 = i;
                     }
                 }
@@ -1885,9 +1922,14 @@ async fn amain() {
                 keyboard = true;
                 macroquad::miniquad::window::show_keyboard(true);
             }
+            if events.iter().any(|t| t.phase == TouchPhase::Started) {
+                macroquad::miniquad::window::show_keyboard(true);
+            }
             let line = o.typing.as_mut().unwrap();
             while let Some(c) = get_char_pressed() {
-                if (c.is_ascii_graphic() || c == ' ') && line.len() < net::CHAT_MAX {
+                if deletes(c) {
+                    line.pop();
+                } else if (c.is_ascii_graphic() || c == ' ') && line.len() < net::CHAT_MAX {
                     line.push(c);
                 }
             }
@@ -3035,6 +3077,12 @@ async fn amain() {
             if touching && !(paused || inventory_open || game.dead || settings.open || hax.open) {
                 icon_button(chat_button(&ui), Icon::Chat);
             }
+        }
+        if let Some((cell, line)) = game.sign_edit {
+            let text = game.signs.get(&cell).map_or("", |t| t[line].as_str());
+            typing_bar(&format!("LINE {}", line + 1), text);
+        } else if let Some(t) = online.as_ref().and_then(|o| o.typing.as_deref()) {
+            typing_bar("CHAT", t);
         }
         if let (Ok(path), true) = (std::env::var("JURTGAME_SHOT"), std::env::var_os("JURTGAME_SCENE").is_some() || online.is_some()) {
             shot_frames += 1;

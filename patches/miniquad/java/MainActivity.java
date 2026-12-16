@@ -29,6 +29,8 @@ import android.graphics.Color;
 import android.graphics.Insets;
 import android.view.inputmethod.InputConnection;
 import android.view.inputmethod.EditorInfo;
+import android.view.inputmethod.BaseInputConnection;
+import android.text.InputType;
 import android.widget.LinearLayout;
 
 import quad_native.QuadNative;
@@ -175,22 +177,104 @@ class QuadSurface
         return true;
     }
 
-    // There is an Android bug when screen is in landscape,
-    // the keyboard inset height is reported as 0.
-    // This code is a workaround which fixes the bug.
-    // See https://groups.google.com/g/android-developers/c/50XcWooqk7I
-    // For some reason it only works if placed here and not in the parent layout.
+    // Without this Android does not treat the game as something to type into, and
+    // keyboards fall back to guessing with key events.
+    @Override
+    public boolean onCheckIsTextEditor() {
+        return true;
+    }
+
     @Override
     public InputConnection onCreateInputConnection(EditorInfo outAttrs) {
         //% QUAD_SURFACE_ON_CREATE_INPUT_CONNECTION
 
-        InputConnection connection = super.onCreateInputConnection(outAttrs);
-        outAttrs.imeOptions |= EditorInfo.IME_FLAG_NO_FULLSCREEN;
-        return connection;
+        // Plain letters as they are typed: no suggestions or autocorrect, and no
+        // full-screen text box over the game in landscape.
+        outAttrs.inputType = InputType.TYPE_CLASS_TEXT
+            | InputType.TYPE_TEXT_VARIATION_VISIBLE_PASSWORD
+            | InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS;
+        outAttrs.imeOptions = EditorInfo.IME_ACTION_DONE
+            | EditorInfo.IME_FLAG_NO_FULLSCREEN
+            | EditorInfo.IME_FLAG_NO_EXTRACT_UI;
+        return new GameInput(this);
     }
 
     public Surface getNativeSurface() {
         return getHolder().getSurface();
+    }
+}
+
+// Passes what the keyboard writes on to the game, a character at a time. Deleting is
+// sent as backspace characters, so that several in one frame all count.
+class GameInput extends BaseInputConnection {
+    // The word the keyboard is still changing, already sent to the game.
+    private String composing = "";
+
+    public GameInput(View view) {
+        super(view, false);
+    }
+
+    private void backspace(int count) {
+        for (int i = 0; i < count && i < 256; i++) {
+            QuadNative.surfaceOnCharacter(8);
+        }
+    }
+
+    // Turns the unfinished word into `text`, resending only what differs.
+    private void replace(CharSequence text) {
+        String next = text.toString();
+        int same = 0;
+        while (same < composing.length() && same < next.length() && composing.charAt(same) == next.charAt(same)) {
+            same++;
+        }
+        backspace(composing.length() - same);
+        for (int i = same; i < next.length(); i++) {
+            char c = next.charAt(i);
+            if (c == '\n') {
+                enter();
+            } else {
+                QuadNative.surfaceOnCharacter(c);
+            }
+        }
+        composing = next;
+    }
+
+    private void enter() {
+        QuadNative.surfaceOnKeyDown(KeyEvent.KEYCODE_ENTER);
+        QuadNative.surfaceOnKeyUp(KeyEvent.KEYCODE_ENTER);
+    }
+
+    @Override
+    public boolean setComposingText(CharSequence text, int newCursorPosition) {
+        replace(text);
+        return true;
+    }
+
+    @Override
+    public boolean commitText(CharSequence text, int newCursorPosition) {
+        replace(text);
+        composing = "";
+        return true;
+    }
+
+    @Override
+    public boolean finishComposingText() {
+        composing = "";
+        return true;
+    }
+
+    @Override
+    public boolean deleteSurroundingText(int beforeLength, int afterLength) {
+        composing = "";
+        backspace(beforeLength);
+        return true;
+    }
+
+    @Override
+    public boolean performEditorAction(int action) {
+        composing = "";
+        enter();
+        return true;
     }
 }
 
@@ -213,28 +297,13 @@ class ResizingLayout
 
     @Override
     public WindowInsets onApplyWindowInsets(View v, WindowInsets insets) {
-        // This handler provides a default impl which resizes content when the
-        // IME is shown or hidden.
-        //
-        // However this will lead to flickers in your app as the content is
-        // resized before you have a chance to redraw it.
-        //
-        // The workaround for now is:
-        // * Get IME and system insets and send them to your app.
-        // * Notify your app to draw and apply the insets to fit.
-        // * Disable this function by returning early.
+        // Keeps the game clear of the system bars. The keyboard is deliberately left
+        // out: it lies over the game, which keeps its size.
 
         //% RESIZING_LAYOUT_ON_APPLY_WINDOW_INSETS
 
         if (Build.VERSION.SDK_INT >= 30) {
-            Insets imeInsets = insets.getInsets(WindowInsets.Type.ime());
             Insets sysInsets = insets.getInsets(WindowInsets.Type.systemBars());
-
-            // When IME is visible then we dont need bottom inset
-            int bottomPadding = sysInsets.bottom;
-            if (imeInsets.bottom > 0) {
-                bottomPadding = imeInsets.bottom;
-            }
 
             // The sys insets change when orientation changes and sys bars
             // change position.
@@ -242,7 +311,7 @@ class ResizingLayout
                 sysInsets.left,
                 sysInsets.top,
                 sysInsets.right,
-                bottomPadding
+                sysInsets.bottom
             );
         }
         return insets;
@@ -263,6 +332,9 @@ public class MainActivity extends Activity {
         super.onCreate(savedInstanceState);
 
         this.requestWindowFeature(Window.FEATURE_NO_TITLE);
+
+        // Older Androids would otherwise shrink or push up the window for the keyboard.
+        getWindow().setSoftInputMode(LayoutParams.SOFT_INPUT_ADJUST_NOTHING);
 
         view = new QuadSurface(this);
         // Put it inside a parent layout which can resize it using padding
@@ -353,6 +425,8 @@ public class MainActivity extends Activity {
                 public void run() {
                     if (show) {
                         InputMethodManager imm = (InputMethodManager)getSystemService(Context.INPUT_METHOD_SERVICE);
+                        view.requestFocus();
+                        imm.restartInput(view);
                         imm.showSoftInput(view, 0);
                     } else {
                         InputMethodManager imm = (InputMethodManager) getSystemService(Context.INPUT_METHOD_SERVICE);

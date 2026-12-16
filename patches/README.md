@@ -24,6 +24,10 @@ A third change adds touchscreens, which only Android, Wayland and the browser ha
 XInput 2.2 touch events in `linux_x11.rs` and `linux_x11/xi_input.rs`, and `WM_TOUCH` in
 `windows.rs` (which also drops the mouse messages Windows makes up from a touch).
 
+A fourth is in `java/MainActivity.java`, for typing on Android: the game's view now says it
+is a text field and takes what the keyboard writes (`GameInput`), and the keyboard lies over
+the game instead of shrinking it.
+
 Cargo uses it through `[patch.crates-io]` in `Cargo.toml`. Remove both once a miniquad
 release includes the fix.
 

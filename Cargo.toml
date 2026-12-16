@@ -1,6 +1,6 @@
 [package]
 name = "jurtgame"
-version = "1.2.1"
+version = "1.2.2"
 edition = "2021"
 license = "GPL-3.0-only"
 
@@ -41,6 +41,12 @@ name = "android.permission.INTERNET"
 # To find skin pictures in Downloads; asked for when a skin is first imported.
 [[package.metadata.android.permission]]
 name = "android.permission.READ_EXTERNAL_STORAGE"
+
+# Landscape only, either way up.
+[package.metadata.android.activity_attributes]
+"android:screenOrientation" = "sensorLandscape"
+# The keyboard lies over the game instead of resizing it.
+"android:windowSoftInputMode" = "adjustNothing"
 
 # miniquad 0.4.11 does not compile for 32-bit Windows; see patches/README.md.
 [patch.crates-io]
