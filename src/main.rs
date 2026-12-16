@@ -1,6 +1,5 @@
 #![cfg_attr(all(windows, not(debug_assertions)), windows_subsystem = "windows")]
 mod controls;
-mod dash;
 mod fx;
 mod gameplay;
 mod hand;
@@ -325,7 +324,7 @@ fn held_meshes() -> Vec<MeshData> {
 }
 
 #[derive(PartialEq)]
-enum Mode { Menu, Play, Dash }
+enum Mode { Menu, Play }
 
 #[derive(PartialEq, Clone, Copy)]
 enum Page {
@@ -690,78 +689,6 @@ fn draw_splash(text: &str, right: f32, y: f32, base: f32) {
 }
 
 /// A short message that fades after a moment, such as "SAVED".
-/// Draws the dash mini-game: gradient sky, scrolling ground, spikes, blocks and the cube.
-fn draw_dash(d: &dash::Dash, back: Rect) {
-    use macroquad::prelude as mq;
-    let (sw, sh) = (screen_width(), screen_height());
-    let tile = sh / 9.0;
-    let ground = sh * 0.78;
-    let px = sw * 0.28;
-    let hue = d.x * 0.003;
-    let bands = 24;
-    for i in 0..bands {
-        let t = i as f32 / bands as f32;
-        let [r, g, b] = rainbow::hsv(hue + 0.55 + t * 0.1, 0.65, 0.75 - 0.4 * t);
-        mq::draw_rectangle(0.0, ground * t, sw, ground / bands as f32 + 1.0, Color::new(r, g, b, 1.0));
-    }
-    let [r, g, b] = rainbow::hsv(hue + 0.62, 0.6, 0.3);
-    mq::draw_rectangle(0.0, ground, sw, sh - ground, Color::new(r, g, b, 1.0));
-    let first = (d.x - px / tile).floor() as i32 - 1;
-    let last = (d.x + (sw - px) / tile).ceil() as i32 + 1;
-    for wx in first..=last {
-        let x = px + (wx as f32 - d.x) * tile;
-        mq::draw_line(x, ground, x, sh, 1.0, Color::new(1.0, 1.0, 1.0, 0.12));
-    }
-    mq::draw_line(0.0, ground, sw, ground, 4.0, WHITE);
-
-    for o in &d.obstacles {
-        let x = px + (o.x - d.x) * tile;
-        if x < -tile || x > sw {
-            continue;
-        }
-        match o.kind {
-            dash::Kind::Block => {
-                mq::draw_rectangle(x, ground - tile, tile, tile, Color::new(0.05, 0.05, 0.1, 1.0));
-                mq::draw_rectangle_lines(x, ground - tile, tile, tile, 4.0, WHITE);
-            }
-            dash::Kind::Spike => {
-                let (a, b, c) = (vec2(x, ground), vec2(x + tile, ground), vec2(x + tile / 2.0, ground - tile));
-                mq::draw_triangle(a, b, c, Color::new(0.02, 0.02, 0.05, 1.0));
-                mq::draw_line(a.x, a.y, c.x, c.y, 3.0, WHITE);
-                mq::draw_line(b.x, b.y, c.x, c.y, 3.0, WHITE);
-            }
-        }
-    }
-
-    let size = dash::SIZE * tile;
-    let (cx, cy) = (px, ground - (d.y + dash::SIZE / 2.0) * tile);
-    let fade = if d.dead { (1.0 - d.dead_for * 3.0).max(0.0) } else { 1.0 };
-    if fade > 0.0 {
-        for (k, colour) in [(1.0, Color::new(0.0, 0.0, 0.0, fade)), (0.8, Color::new(0.1, 0.9, 1.0, fade)), (0.4, Color::new(0.0, 0.5, 0.8, fade))] {
-            mq::draw_rectangle_ex(
-                cx,
-                cy,
-                size * k,
-                size * k,
-                mq::DrawRectangleParams { offset: vec2(0.5, 0.5), rotation: d.spin, color: colour },
-            );
-        }
-    }
-
-    label(&format!("{}", d.x as i32), sw / 2.0, sh * 0.13, sh * 0.1, sw * 0.4);
-    label(&format!("BEST {}", d.best as i32), sw - sh * 0.25, sh * 0.08, sh * 0.05, sh * 0.45);
-    velvet_button(back, "MENU");
-    if d.x < 8.0 && !d.dead {
-        label("HOLD TO JUMP", sw / 2.0, sh * 0.3, sh * 0.07, sw * 0.8);
-    }
-    if d.dead {
-        label("CRASHED", sw / 2.0, sh * 0.35, sh * 0.13, sw * 0.8);
-        if d.dead_for > 0.4 {
-            label("TAP TO TRY AGAIN", sw / 2.0, sh * 0.47, sh * 0.06, sw * 0.8);
-        }
-    }
-}
-
 fn draw_toast(toast: &mut (String, f32)) {
     if toast.1 <= 0.0 {
         return;
@@ -830,7 +757,6 @@ async fn amain() {
     let mut frame_n = 0usize;
     let mut solid = (0usize, -10.0f64);
     let mut mode = Mode::Menu;
-    let mut dash = dash::Dash::new(now_secs() as u32);
     let mut page = Page::Main;
     // Off-screen image used when the world is drawn below screen resolution.
     let mut target: Option<RenderTarget> = None;
@@ -1017,35 +943,6 @@ async fn amain() {
             set_grab(&mut grabbed, false);
         }
 
-        if mode == Mode::Dash {
-            let sh = screen_height();
-            let back = Rect::new(sh * 0.03, sh * 0.03, sh * 0.3, sh * 0.1);
-            let mut press = touches().iter().find(|t| t.phase == TouchPhase::Started).map(|t| t.position);
-            if is_mouse_button_pressed(MouseButton::Left) {
-                press = Some(mouse_position().into());
-            }
-            let on_back = |p: Vec2| back.contains(p);
-            let mut held = touches().iter().any(|t| !matches!(t.phase, TouchPhase::Ended | TouchPhase::Cancelled) && !on_back(t.position))
-                || is_key_down(KeyCode::Space)
-                || is_key_down(KeyCode::Up);
-            if is_mouse_button_down(MouseButton::Left) && !on_back(mouse_position().into()) {
-                held = true;
-            }
-            if is_key_pressed(KeyCode::Escape) || press.map_or(false, on_back) {
-                mode = Mode::Menu;
-            } else {
-                let retry = press.is_some() || is_key_pressed(KeyCode::Space) || is_key_pressed(KeyCode::Up);
-                if dash.dead && dash.dead_for > 0.4 && retry {
-                    dash.restart();
-                }
-                dash.update(get_frame_time().min(0.05), held);
-                draw_dash(&dash, back);
-            }
-            sounds.play_queued(Vec3::splat(1e9), settings.volume);
-            next_frame().await;
-            continue;
-        }
-
         if mode == Mode::Menu {
             let (sw, sh) = (screen_width(), screen_height());
             let screen = vec2(sw, sh);
@@ -1172,7 +1069,7 @@ async fn amain() {
                 }
             }
             let hit = |r: &Rect| tap.map_or(false, |p| r.contains(p));
-            let rows = menu_rows(if HAS_QUIT { 5 } else { 4 }, 0.33);
+            let rows = menu_rows(if HAS_QUIT { 4 } else { 3 }, 0.33);
             match page {
                 Page::Main => {
                     if hit(&rows[0]) {
@@ -1183,11 +1080,8 @@ async fn amain() {
                         page = Page::Multiplayer;
                         field = None;
                     } else if hit(&rows[2]) {
-                        dash.restart();
-                        mode = Mode::Dash;
-                    } else if hit(&rows[3]) {
                         page = Page::Settings;
-                    } else if rows.len() > 4 && hit(&rows[4]) {
+                    } else if rows.len() > 3 && hit(&rows[3]) {
                         finish_save!(true);
                         macroquad::miniquad::window::order_quit();
                     }
@@ -1479,7 +1373,7 @@ async fn amain() {
                     label(&format!("v{VERSION}"), sw - sh * 0.13, sh * 0.975, sh * 0.04, sh * 0.24);
                     label("made by jurtling", sw / 2.0, sh * 0.925, sh * 0.04, sh * 0.8);
                     label("original by velvet", sw / 2.0, sh * 0.975, sh * 0.035, sh * 0.8);
-                    let names = ["PLAY", "MULTIPLAYER", "GEOMETRY DASH", "SETTINGS", "QUIT"];
+                    let names = ["PLAY", "MULTIPLAYER", "SETTINGS", "QUIT"];
                     for (r, name) in rows.iter().zip(names) {
                         velvet_button(*r, name);
                     }
