@@ -108,6 +108,11 @@ miniquad_add_plugin({
         importObject.env.jurt_ws_error = function (out, cap) {
             return jurtWsWrite(jurtWsError || "the connection was closed", out, cap);
         };
+        // "host:port" when the server itself served this page (it marks it), else nothing.
+        importObject.env.jurt_ws_server_page = function (out, cap) {
+            const marked = document.querySelector('meta[name="jurtgame-server"]');
+            return marked ? jurtWsWrite(location.host, out, cap) : 0;
+        };
         importObject.env.jurt_ws_origin = function (out, cap) {
             return jurtWsWrite(location.protocol + "//" + location.host, out, cap);
         };

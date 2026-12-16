@@ -1,7 +1,7 @@
 //! The invisible hand: a block that floats at the lower right of the view and moves
 //! when you place, break or change blocks. There is no arm, only the block.
 
-use macroquad::prelude::{vec3, Mat4};
+use macroquad::prelude::{vec3, Mat4, Quat};
 
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub enum Swing {
@@ -93,6 +93,22 @@ impl Hand {
     #[cfg(test)]
     pub fn model(&self) -> Mat4 {
         self.pose(&Style::default())
+    }
+
+    /// The player's own arm, in view space: it moves as the block does, reaching in from
+    /// below the corner of the view. `side` as in `Style`; the mesh hangs down -Y from
+    /// the shoulder.
+    pub fn arm_pose(&self, side: f32) -> Mat4 {
+        let side = if side < 0.0 { -1.0 } else { 1.0 };
+        // How far the block's own pose has moved from rest carries over to the arm.
+        let held = self.pose(&Style { side, ..Style::default() });
+        let rest = Hand::default().pose(&Style { side, ..Style::default() });
+        let shift = held.w_axis.truncate() - rest.w_axis.truncate();
+        let reach = vec3(-0.38 * side, 0.55, -1.0).normalize();
+        Mat4::from_translation(vec3(0.62 * side, -0.62, -0.62) + shift)
+            * Mat4::from_quat(Quat::from_rotation_arc(vec3(0.0, -1.0, 0.0), reach))
+            * Mat4::from_rotation_y(0.6 * side)
+            * Mat4::from_scale(vec3(0.8, 0.8, 0.8))
     }
 
     /// Model matrix in view space: +X right, +Y up, -Z forward.

@@ -21,7 +21,7 @@ use crate::world::Block;
 use macroquad::prelude::Vec3;
 
 /// Changes whenever the messages change; players and servers must match.
-pub const PROTOCOL: u16 = 2;
+pub const PROTOCOL: u16 = 3;
 pub const DEFAULT_PORT: u16 = 27615;
 /// Biggest frame either side accepts.
 pub const MAX_FRAME: usize = 1 << 24;
@@ -305,6 +305,8 @@ pub enum Up {
     Sound(Sfx, Vec3),
     /// The player's own record (see `encode_record`), kept by the server for next time.
     Save(Vec<u8>),
+    /// The player's skin (see `Skin::to_bytes`), sent once after joining.
+    Skin(Vec<u8>),
 }
 
 /// What moves near a player, sent 20 times a second.
@@ -383,6 +385,8 @@ pub enum Down {
     Teleport(Vec3),
     /// Players online, sent to whoever asked.
     List(Vec<String>),
+    /// Another player's skin.
+    Skin { id: u32, data: Vec<u8> },
 }
 
 fn put_blocks(w: &mut W, blocks: &[([i32; 3], Block)]) {
@@ -435,6 +439,7 @@ impl Up {
                 w.u8(14).u8(a).u8(b).vec3(*p)
             }
             Up::Save(b) => w.u8(15).bytes(b),
+            Up::Skin(b) => w.u8(16).bytes(b),
         };
         w.0
     }
@@ -458,6 +463,7 @@ impl Up {
             13 => Up::Chat(r.str()?),
             14 => Up::Sound(sfx(&mut r)?, r.vec3()?),
             15 => Up::Save(r.bytes()?),
+            16 => Up::Skin(r.bytes()?),
             k => return Err(format!("unknown message {k}")),
         };
         r.end()?;
@@ -518,6 +524,7 @@ impl Down {
                 w.u8(13).u8(a).u8(b).vec3(*p)
             }
             Down::Teleport(p) => w.u8(14).vec3(*p),
+            Down::Skin { id, data } => w.u8(16).u32(*id).bytes(data),
             Down::List(names) => {
                 w.u8(15).len(names.len());
                 for n in names {
@@ -577,6 +584,7 @@ impl Down {
             13 => Down::Sound(sfx(&mut r)?, r.vec3()?),
             14 => Down::Teleport(r.vec3()?),
             15 => Down::List((0..r.len(1)?).map(|_| r.str()).collect::<Res<_>>()?),
+            16 => Down::Skin { id: r.u32()?, data: r.bytes()? },
             k => return Err(format!("unknown message {k}")),
         };
         r.end()?;
@@ -648,6 +656,7 @@ mod tests {
             Up::Chat("hi all".into()),
             Up::Sound(Sfx::Break(crate::sound::Material::Glass), Vec3::ONE),
             Up::Save(vec![1, 2, 3]),
+            Up::Skin(vec![4; 8]),
         ];
         for m in ups {
             assert_eq!(Up::decode(&m.encode()), Ok(m.clone()), "{m:?}");
@@ -679,6 +688,7 @@ mod tests {
             Down::Sound(Sfx::Mob(Kind::Zombie, crate::sound::Voice::Hurt), Vec3::ONE),
             Down::Teleport(Vec3::ONE),
             Down::List(vec!["a".into(), "b".into()]),
+            Down::Skin { id: 2, data: vec![5; 8] },
         ];
         for m in downs {
             assert_eq!(Down::decode(&m.encode()), Ok(m.clone()), "{m:?}");

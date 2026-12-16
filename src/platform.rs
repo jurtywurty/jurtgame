@@ -40,6 +40,35 @@ mod imp {
         std::fs::read(dir().join(name)).ok()
     }
 
+    /// Android's permission to see pictures other apps put in Downloads. `ask` shows the
+    /// system's prompt; either way this says whether it is granted now. The answer to the
+    /// prompt comes later, so ask again with `ask` false. Always granted elsewhere.
+    pub fn downloads_permission(ask: bool) -> bool {
+        #[cfg(target_os = "android")]
+        // SAFETY: the activity outlives the game, and the local references are dropped
+        // with the frame.
+        unsafe {
+            use macroquad::miniquad::native::android::{attach_jni_env, ndk_sys, ACTIVITY};
+            use macroquad::miniquad::{call_int_method, call_void_method};
+            let env = attach_jni_env();
+            (**env).PushLocalFrame.unwrap()(env, 16);
+            let name = (**env).NewStringUTF.unwrap()(env, c"android.permission.READ_EXTERNAL_STORAGE".as_ptr() as _);
+            let granted = call_int_method!(env, ACTIVITY, "checkSelfPermission", "(Ljava/lang/String;)I", name) == 0;
+            if ask && !granted {
+                let string = (**env).FindClass.unwrap()(env, c"java/lang/String".as_ptr() as _);
+                let names: ndk_sys::jobjectArray = (**env).NewObjectArray.unwrap()(env, 1, string, name);
+                call_void_method!(env, ACTIVITY, "requestPermissions", "([Ljava/lang/String;I)V", names, 1);
+            }
+            (**env).PopLocalFrame.unwrap()(env, std::ptr::null_mut());
+            return granted;
+        }
+        #[cfg(not(target_os = "android"))]
+        {
+            let _ = ask;
+            true
+        }
+    }
+
     /// Writes to a temporary file first so a crash mid-save never destroys the old file.
     pub fn write(name: &str, bytes: &[u8]) -> Result<(), String> {
         std::fs::create_dir_all(dir()).map_err(|e| e.to_string())?;
@@ -187,6 +216,11 @@ mod imp {
 
     pub fn remove(name: &str) {
         unsafe { jurt_file_remove(name.as_ptr(), name.len()) }
+    }
+
+    /// The browser's picker needs no permission.
+    pub fn downloads_permission(_ask: bool) -> bool {
+        true
     }
 
     pub fn pointer_locked() -> bool {

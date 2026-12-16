@@ -100,7 +100,7 @@ miniquad_add_plugin({
         importObject.env.jurt_pick_file = function () {
             const input = document.createElement("input");
             input.type = "file";
-            input.accept = ".vgame,.vgs";
+            input.accept = ".vgame,.vgs,.png";
             input.onchange = () => {
                 const f = input.files && input.files[0];
                 if (f) {

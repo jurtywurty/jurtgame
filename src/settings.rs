@@ -59,6 +59,8 @@ const BINDS_PER_PAGE: usize = 7;
 
 #[derive(Clone)]
 pub struct Settings {
+    /// Where the camera is: 0 the player's eyes, 1 behind them, 2 facing them. Not saved.
+    pub camera: u8,
     pub open: bool,
     /// Index into `TABS`.
     pub tab: usize,
@@ -114,6 +116,7 @@ impl Default for Settings {
             fov: 70.0,
             view: 56.0,
             scale: 0.75,
+            camera: 0,
             fog: true,
             rainbow: false,
             bridge: Bridge::On,
@@ -189,6 +192,7 @@ impl Settings {
                     FpsLimit::Unlimited => "UNLIMITED",
                 };
                 vec![
+                    format!("CAMERA: {}", ["YOUR EYES", "BEHIND YOU", "FACING YOU"][self.camera as usize % 3]),
                     format!("FPS LIMIT: {fps}"),
                     format!("VSYNC: {}", on(self.vsync)),
                     format!("RESOLUTION: {}%", (self.scale * 100.0) as i32),
@@ -277,14 +281,15 @@ impl Settings {
             (1, 1) => self.view = next_step(&VIEWS, self.view),
             (1, 2) => self.fog = !self.fog,
             (1, _) => self.rainbow = !self.rainbow,
-            (2, 0) => {
+            (2, 0) => self.camera = (self.camera + 1) % 3,
+            (2, 1) => {
                 self.fps = match self.fps {
                     FpsLimit::Thirty => FpsLimit::Sixty,
                     FpsLimit::Sixty => FpsLimit::Unlimited,
                     FpsLimit::Unlimited => FpsLimit::Thirty,
                 }
             }
-            (2, 1) => self.vsync = !self.vsync,
+            (2, 2) => self.vsync = !self.vsync,
             (2, _) => self.scale = next_step(&SCALES, self.scale),
             (5, 0) => self.fx.shadows = (self.fx.shadows + 1) % 3,
             (5, 1) => self.fx.smooth = !self.fx.smooth,

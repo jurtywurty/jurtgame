@@ -15,7 +15,7 @@ use crate::net::{Down, Up, DEFAULT_PORT};
 #[cfg(not(target_arch = "wasm32"))]
 pub use native::Conn;
 #[cfg(target_arch = "wasm32")]
-pub use web::{page_address, Conn};
+pub use web::{server_page, Conn};
 
 #[cfg(not(target_arch = "wasm32"))]
 #[allow(dead_code)]
@@ -320,7 +320,8 @@ mod web {
         fn jurt_ws_take(out: *mut u8);
         fn jurt_ws_close();
         fn jurt_ws_error(out: *mut u8, cap: usize) -> usize;
-        /// "http://host:port" of the page, to say where its server is.
+        fn jurt_ws_server_page(out: *mut u8, cap: usize) -> usize;
+        /// "http://host:port" of the page, to tell whether it is encrypted.
         fn jurt_ws_origin(out: *mut u8, cap: usize) -> usize;
     }
 
@@ -330,15 +331,10 @@ mod web {
         String::from_utf8_lossy(&buf[..n]).into_owned()
     }
 
-    /// The page's own address (`host:port`) when it was opened from a server of its own
-    /// (a plain http page), else empty: the game is on a website and the player must
-    /// say which server to join.
-    pub fn page_address() -> String {
-        let origin = text(jurt_ws_origin);
-        match origin.strip_prefix("http://") {
-            Some(host) if !host.is_empty() && !host.starts_with("localhost:0") => host.to_string(),
-            _ => String::new(),
-        }
+    /// The server this page came from (`host` or `host:port`), when a jurtgame server served
+    /// it. Such a page plays on that server and nothing else.
+    pub fn server_page() -> Option<String> {
+        Some(text(jurt_ws_server_page)).filter(|host| !host.is_empty())
     }
 
     pub struct Conn {
@@ -360,6 +356,9 @@ mod web {
                 address.to_string()
             } else if secure_page {
                 format!("wss://{address}")
+            } else if server_page().as_deref() == Some(address) {
+                // The page's own server, whatever port that is.
+                format!("ws://{address}")
             } else if address.contains(':') && !address.parse::<std::net::Ipv6Addr>().is_ok() {
                 format!("ws://{address}")
             } else {

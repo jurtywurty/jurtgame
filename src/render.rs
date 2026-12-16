@@ -10,7 +10,9 @@
 
 use crate::fx::{self, Effects, Fx, TerrainUniforms};
 use crate::mesher::{Built, Job, Pool};
+use crate::skin::Skin;
 use crate::textures::{self, WHITE_UV};
+use std::sync::Arc;
 use crate::world::{World, CHUNK};
 use macroquad::miniquad::*;
 use macroquad::prelude::{get_internal_gl, vec2, vec3, Mat4, Vec2, Vec3};
@@ -70,6 +72,9 @@ pub struct Scene {
     pub moon: Option<Mat4>,
     /// The block floating at the lower right of the view: its model-view-projection and block id.
     pub held: Option<(Mat4, usize)>,
+    /// The player's own arm when their hand is empty, drawn the same way: its
+    /// model-view-projection and their skin.
+    pub arm: Option<(Mat4, Arc<Skin>)>,
     /// Fog start and end distance, and 1.0 to switch it on (0.0 for off).
     pub fog: [f32; 3],
     /// Experimental effects to draw with.
@@ -254,6 +259,8 @@ pub struct Renderer {
     held: Vec<GpuMesh>,
     /// Body parts of animals and monsters, see `mobs::part_meshes`.
     parts: Vec<GpuMesh>,
+    /// A texture for each skin drawn so far, by `Skin::key`.
+    skins: std::collections::HashMap<u64, TextureId>,
     /// Effect shaders, made the first time an effect is on.
     fx: Option<Fx>,
     /// They would not compile here: stay with the plain look.
@@ -324,6 +331,7 @@ impl Renderer {
             moon,
             held: vec![],
             parts: vec![],
+            skins: Default::default(),
             fx: None,
             fx_failed: false,
             cw: 1,
@@ -375,8 +383,13 @@ impl Renderer {
         f.composite(gl.quad_context, &scene.fx, at, ray);
     }
 
-    /// Forgets every chunk mesh, for a new world of `chunk_count` chunks.
+    /// Forgets every chunk mesh, for a new world of `chunk_count` chunks, and the skins'
+    /// textures, which belonged to whoever was there.
     pub fn reset(&mut self, chunk_count: usize) {
+        let ctx = unsafe { get_internal_gl() }.quad_context;
+        for (_, t) in self.skins.drain() {
+            ctx.delete_texture(t);
+        }
         for chunk in 0..self.chunks.len() {
             self.upload(chunk, Built::default());
         }
@@ -543,6 +556,13 @@ impl Renderer {
         gl.flush();
         let ctx = gl.quad_context;
         self.ensure_parts(ctx);
+        for skin in scene.props.iter().filter_map(|p| p.skin.as_ref()).chain(scene.arm.as_ref().map(|a| &a.1)) {
+            self.skins.entry(skin.key).or_insert_with(|| {
+                let t = ctx.new_texture_from_rgba8(crate::skin::SIZE as u16, crate::skin::SIZE as u16, &skin.rgba);
+                ctx.texture_set_filter(t, FilterMode::Nearest, MipmapFilterMode::None);
+                t
+            });
+        }
         if scene.fx.shaders() && self.fx_ready(ctx) {
             self.draw_fx(ctx, target, visible, mvp, sky, scene);
             return;
@@ -566,7 +586,7 @@ impl Renderer {
             if let Some(m) = prop_mesh(&self.parts, &self.held, p) {
                 let l = scene.light;
                 let light = [l[0] * p.tint[0], l[1] * p.tint[1], l[2] * p.tint[2], l[3]];
-                draw_mesh(&mut *ctx, m, self.atlas, mvp * p.model, light, &fog, [p.light[0], p.light[1], 1.0, 0.0]);
+                draw_mesh(&mut *ctx, m, texture(&self.skins, self.atlas, p.skin.as_ref()), mvp * p.model, light, &fog, [p.light[0], p.light[1], 1.0, 0.0]);
             }
         }
         if let Some(m) = scene.sun {
@@ -593,6 +613,13 @@ impl Renderer {
                 ctx.clear(None, Some(1.0), None);
                 let no_fog = [fog[0], [0.0, 1.0, 0.0, 0.0]];
                 draw_mesh(&mut *ctx, mesh, self.atlas, m, scene.light, &no_fog, [scene.here[0], scene.here[1], 1.0, 0.0]);
+            }
+        }
+        if let Some((m, skin)) = &scene.arm {
+            if let Some(mesh) = self.parts.get(crate::mobs::arm_mesh(skin.slim)) {
+                ctx.clear(None, Some(1.0), None);
+                let no_fog = [fog[0], [0.0, 1.0, 0.0, 0.0]];
+                draw_mesh(&mut *ctx, mesh, texture(&self.skins, self.atlas, Some(skin)), *m, scene.light, &no_fog, [scene.here[0], scene.here[1], 1.0, 0.0]);
             }
         }
         ctx.end_render_pass();
@@ -631,7 +658,7 @@ impl Renderer {
             }
             for p in &scene.props {
                 if let Some(m) = prop_mesh(&self.parts, &self.held, p) {
-                    f.draw_shadow(ctx, m.vertices, m.indices, m.count, self.atlas, smvp * p.model, [0.0; 4]);
+                    f.draw_shadow(ctx, m.vertices, m.indices, m.count, texture(&self.skins, self.atlas, p.skin.as_ref()), smvp * p.model, [0.0; 4]);
                 }
             }
             ctx.end_render_pass();
@@ -686,11 +713,12 @@ impl Renderer {
             u.extra = [p.light[0], p.light[1], 1.0, 0.0];
             u
         };
-        let draw = |ctx: &mut dyn RenderingBackend, m: &GpuMesh, u: &TerrainUniforms| {
-            ctx.apply_bindings_from_slice(&[m.vertices], m.indices, &[self.atlas, shadow_tex]);
+        let draw_with = |ctx: &mut dyn RenderingBackend, m: &GpuMesh, u: &TerrainUniforms, picture: TextureId| {
+            ctx.apply_bindings_from_slice(&[m.vertices], m.indices, &[picture, shadow_tex]);
             ctx.apply_uniforms(UniformsSource::table(u));
             ctx.draw(0, m.count, 1);
         };
+        let draw = |ctx: &mut dyn RenderingBackend, m: &GpuMesh, u: &TerrainUniforms| draw_with(ctx, m, u, self.atlas);
 
         // Sun and moon first: everything else is in front of them.
         ctx.apply_pipeline(&f.terrain);
@@ -712,7 +740,7 @@ impl Renderer {
         }
         for p in &scene.props {
             if let Some(m) = prop_mesh(&self.parts, &self.held, p) {
-                draw(ctx, m, &prop_uniforms(p));
+                draw_with(ctx, m, &prop_uniforms(p), texture(&self.skins, self.atlas, p.skin.as_ref()));
             }
         }
         if let Some((cell, ghost)) = scene.outline {
@@ -741,8 +769,21 @@ impl Renderer {
                 draw(ctx, mesh, &u);
             }
         }
+        if let Some((m, skin)) = &scene.arm {
+            if let Some(mesh) = self.parts.get(crate::mobs::arm_mesh(skin.slim)) {
+                ctx.clear(None, Some(1.0), None);
+                let mut u = uniforms(*m, false, false);
+                u.extra = [scene.here[0], scene.here[1], 1.0, 0.0];
+                draw_with(ctx, mesh, &u, texture(&self.skins, self.atlas, Some(skin)));
+            }
+        }
         ctx.end_render_pass();
     }
+}
+
+/// What a mesh shows: a skin's picture, or the block textures.
+fn texture(skins: &std::collections::HashMap<u64, TextureId>, atlas: TextureId, skin: Option<&Arc<Skin>>) -> TextureId {
+    skin.and_then(|s| skins.get(&s.key)).copied().unwrap_or(atlas)
 }
 
 /// The GPU mesh a prop is drawn with.

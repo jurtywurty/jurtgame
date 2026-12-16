@@ -253,6 +253,8 @@ struct Client {
     mode: GameMode,
     /// Their latest record, written to `players/` when they leave and on saves.
     record: Option<Vec<u8>>,
+    /// Their skin, to show the others; taken once.
+    skin: Option<Vec<u8>>,
     heard: Instant,
     /// Leaving: no more messages are taken from them.
     leaving: Option<String>,
@@ -437,6 +439,7 @@ impl Server {
                 state: State { pos: Vec3::from(self.spawn), ..Default::default() },
                 mode: self.config.mode,
                 record: None,
+                skin: None,
                 heard: Instant::now(),
                 leaving: None,
             });
@@ -673,6 +676,12 @@ impl Server {
                     }
                 }
             }
+            Up::Skin(data) => {
+                if self.clients[i].skin.is_none() && crate::skin::Skin::from_bytes(&data).is_some() {
+                    self.broadcast(&Down::Skin { id, data: data.clone() }, Some(i));
+                    self.clients[i].skin = Some(data);
+                }
+            }
             Up::Save(bytes) => {
                 if net::decode_record(&bytes).is_ok() {
                     self.clients[i].record = Some(bytes);
@@ -756,6 +765,9 @@ impl Server {
         }
         for o in self.clients.iter().filter(|o| o.joined && o.id != id) {
             self.clients[i].conn.send_down(&Down::Joined { id: o.id, name: o.name.clone() });
+            if let Some(data) = &o.skin {
+                self.clients[i].conn.send_down(&Down::Skin { id: o.id, data: data.clone() });
+            }
         }
         self.broadcast(&Down::Joined { id, name: name.clone() }, Some(i));
         let addr = self.clients[i].conn.peer().map_or(String::new(), |a| format!(" from {a}"));

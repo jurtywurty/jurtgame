@@ -22,6 +22,7 @@ mod settings;
 mod shared;
 mod share;
 mod sound;
+mod skin;
 mod sky;
 mod survival;
 mod textures;
@@ -34,6 +35,7 @@ mod server;
 #[cfg(test)]
 mod webserve;
 
+use std::sync::Arc;
 use macroquad::prelude::*;
 // Shared with the server program, which is built from the same files.
 pub use shared::{break_cube, edit, fill, rebuild, rgb, spawn_point, NoRemesh, Remesh, DEFAULT_HOTBAR, FACES, MAX_QUADS, VERSION};
@@ -339,6 +341,10 @@ enum Page {
     NewWorld(usize),
     /// World files found in Downloads, to import one.
     Import,
+    /// The player's skin: look at it, import another, remove it.
+    Skin,
+    /// Skin pictures found in Downloads, to import one.
+    SkinImport,
 }
 
 /// A random seed, different on every launch and every New World.
@@ -382,9 +388,94 @@ fn new_world_rows() -> Vec<Rect> {
     vec![rows[0], rows[1], rows[2], rows[3], rows[5]]
 }
 
-/// The MULTIPLAYER screen: name, address, your password, the server's password, join, back.
-fn multiplayer_rows() -> Vec<Rect> {
-    menu_rows(6, 0.2)
+/// The MULTIPLAYER screen: name, address, your password, the server's password, join, back
+/// and skin. On a server's own web page the address is fixed and there is no way back, so
+/// those two are nowhere.
+fn multiplayer_rows(locked: bool) -> Vec<Rect> {
+    if !locked {
+        let mut r = menu_rows(6, 0.2);
+        let [skin, back] = halves(r[5]);
+        r[5] = back;
+        r.push(skin);
+        return r;
+    }
+    let r = menu_rows(5, 0.3);
+    let nowhere = Rect::new(-1.0, -1.0, 0.0, 0.0);
+    vec![r[0], nowhere, r[1], r[2], r[3], nowhere, r[4]]
+}
+
+/// A row split into two buttons.
+fn halves(r: Rect) -> [Rect; 2] {
+    let w = r.w * 0.49;
+    [Rect::new(r.x, r.y, w, r.h), Rect::new(r.x + r.w - w, r.y, w, r.h)]
+}
+
+/// The SKIN screen's buttons: import, arm width, remove, back.
+fn skin_buttons() -> [Rect; 4] {
+    let r = menu_rows(6, 0.2);
+    let ([a, b], [c, d]) = (halves(r[4]), halves(r[5]));
+    [a, b, c, d]
+}
+
+/// A skin's front or back, as a flat picture: centred on `x`, from `top`, `px` screen
+/// pixels to one of the skin's.
+fn draw_skin(picture: &Texture2D, slim: bool, x: f32, top: f32, px: f32, back: bool) {
+    let arm: usize = if slim { 3 } else { 4 };
+    let a = arm as f32;
+    // Where each part goes: the box's picture and the layer over it, its size, and its
+    // place for a front view (the player's right is on the left).
+    let (right_arm, left_arm, right_leg, left_leg) = (-4.0 - a, 4.0, -4.0, 0.0);
+    let parts = [
+        ((0, 0), (32, 0), (8, 8, 8), -4.0, 0.0),
+        ((16, 16), (16, 32), (8, 12, 4), -4.0, 8.0),
+        ((40, 16), (40, 32), (arm, 12, 4), right_arm, 8.0),
+        ((32, 48), (48, 48), (arm, 12, 4), left_arm, 8.0),
+        ((0, 16), (0, 32), (4, 12, 4), right_leg, 20.0),
+        ((16, 48), (0, 48), (4, 12, 4), left_leg, 20.0),
+    ];
+    for (base, over, (w, h, d), at_x, at_y) in parts {
+        // From behind, left and right change places.
+        let at_x = if back { -at_x - w as f32 } else { at_x };
+        for ((u, v), out) in [(base, 0.0), (over, 0.35)] {
+            let (sx, sy, sw, sh) = skin::faces(u, v, w, h, d)[if back { 0 } else { 1 }];
+            let params = DrawTextureParams {
+                source: Some(Rect::new(sx as f32, sy as f32, sw as f32, sh as f32)),
+                dest_size: Some(vec2((w as f32 + 2.0 * out) * px, (h as f32 + 2.0 * out) * px)),
+                ..Default::default()
+            };
+            draw_texture_ex(picture, x + (at_x - out) * px, top + (at_y - out) * px, WHITE, params);
+        }
+    }
+}
+
+/// The skin pictures in Downloads, newest first.
+fn skins_in_downloads() -> Vec<std::path::PathBuf> {
+    platform::import_candidates("png").into_iter().filter(|p| skin::looks_like_skin(p)).collect()
+}
+
+/// Keeps a newly chosen skin (or none) and says how it went.
+fn use_skin(skin: Result<Option<skin::Skin>, String>, mine: &mut Option<Arc<skin::Skin>>) -> (String, f32) {
+    match skin {
+        Ok(new) => {
+            let kept = skin::Skin::store(new.as_ref());
+            let text = if new.is_some() { "SKIN CHANGED" } else { "SKIN REMOVED" };
+            *mine = new.map(Arc::new);
+            match kept {
+                Ok(()) => (text.into(), 2.5),
+                Err(e) => (format!("{text}, BUT NOT SAVED: {e}").to_uppercase(), 4.0),
+            }
+        }
+        Err(e) => (format!("CANT USE THAT SKIN: {e}").to_uppercase(), 4.0),
+    }
+}
+
+/// The server a browser game's page came from, if a server served it: the game then offers
+/// that server only, with no main menu.
+fn server_page() -> Option<String> {
+    #[cfg(target_arch = "wasm32")]
+    return conn::server_page();
+    #[cfg(not(target_arch = "wasm32"))]
+    None
 }
 
 /// Hax tabs on offer: in survival only the looks of the held item and the HUD.
@@ -757,7 +848,11 @@ async fn amain() {
     let mut frame_n = 0usize;
     let mut solid = (0usize, -10.0f64);
     let mut mode = Mode::Menu;
-    let mut page = Page::Main;
+    let server_page = server_page();
+    let locked = server_page.is_some();
+    // Where leaving a world goes.
+    let home = if locked { Page::Multiplayer } else { Page::Main };
+    let mut page = home;
     // Off-screen image used when the world is drawn below screen resolution.
     let mut target: Option<RenderTarget> = None;
     settings::set_vsync(settings.vsync);
@@ -828,13 +923,20 @@ async fn amain() {
     // password (neither is ever saved), and what joining is doing.
     let mut online: Option<online::Online> = None;
     let mut field: Option<usize> = None;
+    // The player's skin, its picture for the SKIN screen (with the key it was made from),
+    // the screen that one goes back to, and the files listed to choose from.
+    let mut my_skin = skin::Skin::load();
+    let mut skin_picture: Option<(u64, Texture2D)> = None;
+    let mut skin_back = home;
+    let mut skin_list: Vec<std::path::PathBuf> = vec![];
+    // How far the player has walked, for the swing of their model's legs, and where they
+    // were last frame.
+    let (mut walked, mut walked_from) = (0.0f32, Vec2::ZERO);
     let mut name_password = String::new();
     let mut server_password = String::new();
     let mut joining_status: (String, Option<f32>) = (String::new(), None);
-    // A browser game opened from a server's own page knows which server that is.
-    #[cfg(target_arch = "wasm32")]
-    if settings.server_address.is_empty() {
-        settings.server_address = conn::page_address();
+    if let Some(host) = &server_page {
+        settings.server_address = host.clone();
     }
 
     macro_rules! player {
@@ -984,6 +1086,10 @@ async fn amain() {
                 .collect();
             incoming.extend(platform::take_picked());
             for bytes in incoming {
+                if skin::png_size(&bytes).is_some() {
+                    toast = use_skin(skin::Skin::from_png(&bytes).map(Some), &mut my_skin);
+                    continue;
+                }
                 wait_for_save!();
                 toast = match share::import(&bytes, &slots_meta) {
                     Ok(slot) => (format!("IMPORTED INTO SLOT {}", slot + 1), 3.0),
@@ -1029,6 +1135,9 @@ async fn amain() {
                     }
                     if is_key_pressed(KeyCode::Tab) {
                         field = Some((f + 1) % 4);
+                        if locked && field == Some(1) {
+                            field = Some(2);
+                        }
                     }
                     if is_key_pressed(KeyCode::Enter) || is_key_pressed(KeyCode::KpEnter) {
                         field = None;
@@ -1057,7 +1166,7 @@ async fn amain() {
                         // Nothing is saved here: the server keeps the world and the player.
                         enter_world!(None, w, pl);
                         if let Some(o) = &mut online {
-                            o.enter(&mut game);
+                            o.enter(&mut game, my_skin.as_deref());
                         }
                         page = Page::Multiplayer;
                     }
@@ -1069,7 +1178,7 @@ async fn amain() {
                 }
             }
             let hit = |r: &Rect| tap.map_or(false, |p| r.contains(p));
-            let rows = menu_rows(if HAS_QUIT { 4 } else { 3 }, 0.33);
+            let rows = menu_rows(if HAS_QUIT { 5 } else { 4 }, 0.33);
             match page {
                 Page::Main => {
                     if hit(&rows[0]) {
@@ -1080,8 +1189,11 @@ async fn amain() {
                         page = Page::Multiplayer;
                         field = None;
                     } else if hit(&rows[2]) {
+                        page = Page::Skin;
+                        skin_back = Page::Main;
+                    } else if hit(&rows[3]) {
                         page = Page::Settings;
-                    } else if rows.len() > 3 && hit(&rows[3]) {
+                    } else if rows.len() > 4 && hit(&rows[4]) {
                         finish_save!(true);
                         macroquad::miniquad::window::order_quit();
                     }
@@ -1210,7 +1322,7 @@ async fn amain() {
                     }
                 }
                 Page::Multiplayer => {
-                    let r = multiplayer_rows();
+                    let r = multiplayer_rows(locked);
                     if let Some(p) = tap {
                         field = (0..4).find(|i| r[*i].contains(p));
                         if field.is_some() && !keyboard {
@@ -1221,6 +1333,9 @@ async fn amain() {
                             join_now = true;
                         } else if r[5].contains(p) {
                             page = Page::Main;
+                        } else if r[6].contains(p) {
+                            page = Page::Skin;
+                            skin_back = Page::Multiplayer;
                         }
                     }
                     if join_now {
@@ -1234,6 +1349,40 @@ async fn amain() {
                             joining_status = (String::new(), None);
                             page = Page::Joining;
                         }
+                    }
+                }
+                Page::Skin => {
+                    let [import, model, remove, back] = skin_buttons();
+                    if hit(&import) {
+                        if cfg!(target_arch = "wasm32") {
+                            platform::pick_file();
+                        } else {
+                            // On Android this shows the system's prompt the first time.
+                            platform::downloads_permission(true);
+                            skin_list = skins_in_downloads();
+                            page = Page::SkinImport;
+                        }
+                    } else if let Some(s) = my_skin.clone().filter(|_| hit(&model)) {
+                        toast = use_skin(Ok(Some(s.with_slim(!s.slim))), &mut my_skin);
+                    } else if my_skin.is_some() && hit(&remove) {
+                        toast = use_skin(Ok(None), &mut my_skin);
+                    } else if hit(&back) {
+                        page = skin_back;
+                    }
+                }
+                Page::SkinImport => {
+                    // The answer to the prompt comes while this screen is up: look again.
+                    if cfg!(target_os = "android") && skin_list.is_empty() && menu_frames % 30 == 0 && platform::downloads_permission(false) {
+                        skin_list = skins_in_downloads();
+                    }
+                    let rows = menu_rows(6, 0.2);
+                    if hit(&rows[5]) {
+                        page = Page::Skin;
+                    }
+                    if let Some((_, path)) = rows.iter().zip(skin_list.iter().take(IMPORT_ROWS)).find(|(r, _)| hit(r)) {
+                        let read = std::fs::read(path).map_err(|e| e.to_string());
+                        toast = use_skin(read.and_then(|b| skin::Skin::from_png(&b)).map(Some), &mut my_skin);
+                        page = Page::Skin;
                     }
                 }
                 Page::Joining => {
@@ -1257,6 +1406,7 @@ async fn amain() {
                 sun: None,
                 moon: None,
                 held: None,
+                arm: None,
                 props: vec![],
                 fog: [0.0, 1.0, 0.0],
                 fx: settings.fx,
@@ -1373,7 +1523,7 @@ async fn amain() {
                     label(&format!("v{VERSION}"), sw - sh * 0.13, sh * 0.975, sh * 0.04, sh * 0.24);
                     label("made by jurtling", sw / 2.0, sh * 0.925, sh * 0.04, sh * 0.8);
                     label("original by velvet", sw / 2.0, sh * 0.975, sh * 0.035, sh * 0.8);
-                    let names = ["PLAY", "MULTIPLAYER", "SETTINGS", "QUIT"];
+                    let names = ["PLAY", "MULTIPLAYER", "SKIN", "SETTINGS", "QUIT"];
                     for (r, name) in rows.iter().zip(names) {
                         velvet_button(*r, name);
                     }
@@ -1437,11 +1587,17 @@ async fn amain() {
                 }
                 Page::Multiplayer => {
                     label("MULTIPLAYER", sw / 2.0, sh * 0.15, sh * 0.09, sw * 0.9);
-                    let r = multiplayer_rows();
+                    let r = multiplayer_rows(locked);
+                    if let Some(host) = &server_page {
+                        label(&format!("SERVER: {host}"), sw / 2.0, sh * 0.235, sh * 0.042, sw * 0.9);
+                    }
                     let blink = if (get_time() * 2.0) as i64 % 2 == 0 { "_" } else { " " };
                     let (mine, theirs) = ("*".repeat(name_password.len()), "*".repeat(server_password.len()));
                     let values = [settings.player_name.as_str(), settings.server_address.as_str(), mine.as_str(), theirs.as_str()];
                     for (i, name) in ["NAME", "SERVER ADDRESS", "YOUR PASSWORD", "SERVER PASSWORD"].iter().enumerate() {
+                        if r[i].w == 0.0 {
+                            continue;
+                        }
                         let typing = field == Some(i);
                         let shown = if values[i].is_empty() && !typing {
                             if i >= 2 { "(NONE)" } else { "(TAP TO TYPE)" }
@@ -1454,9 +1610,57 @@ async fn amain() {
                         }
                     }
                     velvet_button(r[4], "JOIN");
-                    velvet_button(r[5], "BACK");
-                    label("ADDRESSES LOOK LIKE 192.168.1.20 OR play.example.com:27615", sw / 2.0, sh * 0.915, sh * 0.032, sw * 0.95);
+                    velvet_button(r[6], "SKIN");
+                    if !locked {
+                        velvet_button(r[5], "BACK");
+                        label("ADDRESSES LOOK LIKE 192.168.1.20 OR play.example.com:27615", sw / 2.0, sh * 0.915, sh * 0.032, sw * 0.95);
+                    }
                     label("YOUR PASSWORD LOCKS YOUR NAME ON THAT SERVER: THE FIRST TIME SETS IT", sw / 2.0, sh * 0.96, sh * 0.032, sw * 0.95);
+                }
+                Page::Skin => {
+                    label("SKIN", sw / 2.0, sh * 0.13, sh * 0.09, sw * 0.9);
+                    let px = sh * 0.44 / 32.0;
+                    match &my_skin {
+                        Some(s) => {
+                            if skin_picture.as_ref().map(|p| p.0) != Some(s.key) {
+                                let t = Texture2D::from_rgba8(skin::SIZE as u16, skin::SIZE as u16, &s.rgba);
+                                t.set_filter(FilterMode::Nearest);
+                                skin_picture = Some((s.key, t));
+                            }
+                            let t = &skin_picture.as_ref().unwrap().1;
+                            draw_skin(t, s.slim, sw / 2.0 - sh * 0.18, sh * 0.19, px, false);
+                            draw_skin(t, s.slim, sw / 2.0 + sh * 0.18, sh * 0.19, px, true);
+                        }
+                        None => label("NO SKIN: YOU LOOK LIKE THE STANDARD PLAYER", sw / 2.0, sh * 0.4, sh * 0.04, sw * 0.9),
+                    }
+                    let [import, model, remove, back] = skin_buttons();
+                    velvet_button(import, "IMPORT");
+                    velvet_button(back, "BACK");
+                    if let Some(s) = &my_skin {
+                        velvet_button(model, if s.slim { "ARMS: SLIM" } else { "ARMS: WIDE" });
+                        velvet_button(remove, "REMOVE");
+                    }
+                    let hint = if PC { "takes standard 64 x 64 or 64 x 32 skins; you can also drop one on this window" } else { "takes standard 64 x 64 or 64 x 32 skins" };
+                    label(hint, sw / 2.0, sh * 0.925, sh * 0.032, sw * 0.95);
+                }
+                Page::SkinImport => {
+                    label("IMPORT A SKIN", sw / 2.0, sh * 0.15, sh * 0.09, sw * 0.9);
+                    let rows = menu_rows(6, 0.2);
+                    let from = platform::downloads().display().to_string();
+                    if skin_list.is_empty() {
+                        label(&format!("no skin pictures (.png, 64 x 64 or 64 x 32) in {from}"), sw / 2.0, sh * 0.4, sh * 0.035, sw * 0.95);
+                        if !platform::downloads_permission(false) {
+                            label("jurtgame needs your permission to see them: tap BACK, then IMPORT to be asked", sw / 2.0, sh * 0.47, sh * 0.035, sw * 0.95);
+                            label("if Android no longer asks, allow photos and files in its app settings", sw / 2.0, sh * 0.53, sh * 0.035, sw * 0.95);
+                        }
+                    } else {
+                        label(&format!("newest in {from}"), sw / 2.0, sh * 0.19, sh * 0.03, sw * 0.9);
+                    }
+                    for (r, path) in rows.iter().zip(skin_list.iter().take(IMPORT_ROWS)) {
+                        let name = path.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default();
+                        velvet_button(*r, &name);
+                    }
+                    velvet_button(rows[5], "BACK");
                 }
                 Page::Joining => {
                     label("JOINING", sw / 2.0, sh * 0.2, sh * 0.09, sw * 0.9);
@@ -1653,11 +1857,12 @@ async fn amain() {
                     }
                     if quit.contains(p) {
                         save_now!();
+                        mode = Mode::Menu;
+                        page = home;
                         if let Some(mut o) = online.take() {
                             o.leave(Some(player!()));
+                            page = Page::Multiplayer;
                         }
-                        mode = Mode::Menu;
-                        page = Page::Main;
                         splash = pick_splash();
                     }
                 }
@@ -1704,7 +1909,7 @@ async fn amain() {
                                 save_now!();
                                 paused = false;
                                 mode = Mode::Menu;
-                                page = Page::Main;
+                                page = home;
                                 if let Some(mut o) = online.take() {
                                     o.leave(Some(player!()));
                                     page = Page::Multiplayer;
@@ -2127,6 +2332,16 @@ async fn amain() {
                 was_wet = liquid.is_some();
             }
         }
+        // Teleports and the like are no walk.
+        let at = vec2(pos[0], pos[2]);
+        let step = (at - walked_from).length();
+        if step < 2.0 {
+            walked += step;
+        }
+        walked_from = at;
+        if pressed(controls::Action::View) {
+            settings.camera = (settings.camera + 1) % 3;
+        }
 
         was_jump = jump;
         if !frozen {
@@ -2316,7 +2531,7 @@ async fn amain() {
                 pos: Vec3::from(pos),
                 yaw,
                 pitch,
-                stride: 0.0,
+                stride: walked,
                 held: held.filter(|_| !game.dead),
                 hurt: game.hurt > 0.0,
                 dead: game.dead,
@@ -2353,6 +2568,24 @@ async fn amain() {
             rt.texture.set_filter(FilterMode::Nearest);
             target = Some(rt);
         }
+        // The view from outside: behind the player or facing them, pulled in from walls.
+        // Aiming, breaking and placing stay with the player's own eyes.
+        let outside = settings.camera != 0 && !game.dead;
+        let head = eye;
+        let (eye, look) = if outside {
+            let away = if settings.camera == 1 { -look } else { look };
+            let mut far = 0.0f32;
+            while far < 4.0 {
+                let p = head + away * (far + 0.3);
+                if world.solid(p.x.floor() as i32, p.y.floor() as i32, p.z.floor() as i32) {
+                    break;
+                }
+                far += 0.1;
+            }
+            (head + away * far, -away)
+        } else {
+            (eye, look)
+        };
         let mvp = render::view_matrix(eye, look, screen, settings.view + 40.0, settings.fov);
 
         // Sun and moon sit just beyond the furthest terrain but inside the far plane.
@@ -2366,6 +2599,7 @@ async fn amain() {
         let scene = Scene {
             light: if hax.fullbright { [1.0, 1.0, 1.0, 1.0] } else { sky.light },
             outline: match (&hit, bridge_cell) {
+                _ if outside && settings.camera == 2 => None,
                 (Some(h), _) => Some((h.block, false)),
                 (None, Some(c)) => Some((c, true)),
                 _ => None,
@@ -2377,17 +2611,26 @@ async fn amain() {
                 Some(world::Liquid::Lava) => [0.0, 2.0, 1.0],
                 None => [settings.view * 0.45, settings.view * 0.95, settings.fog as i32 as f32],
             },
-            held: held.filter(|_| !inventory_open && !game.dead).map(|it| {
+            held: held.filter(|_| !inventory_open && !game.dead && !outside).map(|it| {
                 let proj = Mat4::perspective_rh_gl(70f32.to_radians(), screen.x / screen.y.max(1.0), 0.05, 20.0);
                 let tool = it.tool().is_some() || matches!(it, Item::Thing(items::Thing::Tool(..) | items::Thing::Bow));
                 let style = hand::Style { spin, tool, size: hax.item_size(), side: hax.side() };
                 (proj * hand.pose(&style), it.mesh_index())
+            }),
+            arm: my_skin.clone().filter(|_| held.is_none() && !inventory_open && !game.dead && !outside).map(|s| {
+                let proj = Mat4::perspective_rh_gl(70f32.to_radians(), screen.x / screen.y.max(1.0), 0.05, 20.0);
+                (proj * hand.arm_pose(hax.side()), s)
             }),
             props: {
                 let mut props = game.mobs.props(eye, settings.view, (get_time() % 3600.0) as f32);
                 props.extend(game.boat_props(eye, settings.view));
                 if let Some(o) = &online {
                     props.extend(o.props(eye));
+                }
+                if outside {
+                    let shirt = online.as_ref().map_or([0.93, 0.35, 0.65], |o| online::colour_of(&o.name));
+                    let boat = game.riding.is_some();
+                    props.extend(mobs::person_props(Vec3::from(pos), yaw, pitch, walked, shirt, held, game.hurt > 0.0, boat, my_skin.as_ref()));
                 }
                 for p in &mut props {
                     let (s, b) = renderer.light_at(p.cell[0], p.cell[1], p.cell[2]);
@@ -2427,8 +2670,11 @@ async fn amain() {
 
         // HUD
         let (mx, my) = (screen_width() / 2.0, screen_height() / 2.0);
-        draw_line(mx - 10.0, my, mx + 10.0, my, 2.0, WHITE);
-        draw_line(mx, my - 10.0, mx, my + 10.0, 2.0, WHITE);
+        // Facing the player there is nothing to aim at.
+        if !(outside && settings.camera == 2) {
+            draw_line(mx - 10.0, my, mx + 10.0, my, 2.0, WHITE);
+            draw_line(mx, my - 10.0, mx, my + 10.0, 2.0, WHITE);
+        }
         // Touch-only buttons; PC uses the mouse and keys instead.
         let use_text = if game.survival() { "USE" } else { "PLACE" };
         for (r, text) in if PC || inventory_open || game.dead { vec![] } else { vec![(ui.jump, "JUMP"), (ui.brk, "BREAK"), (ui.place, use_text)] } {

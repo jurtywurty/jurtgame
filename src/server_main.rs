@@ -37,6 +37,8 @@ mod save;
 mod server;
 #[path = "shared.rs"]
 mod shared;
+#[path = "skin.rs"]
+mod skin;
 #[path = "sky.rs"]
 mod sky;
 #[path = "sound.rs"]

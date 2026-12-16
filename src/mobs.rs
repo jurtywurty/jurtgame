@@ -7,7 +7,9 @@
 
 use crate::render::{MeshData, Vert, LIT};
 use crate::survival::{Inventory, Stack};
+use crate::skin::Skin;
 use crate::textures::WHITE_UV;
+use std::sync::Arc;
 use crate::items::{Item, Thing};
 use crate::sound::{emit, Sfx, Voice};
 use crate::world::{Block, World, H};
@@ -735,6 +737,73 @@ struct Models {
     boat: usize,
     /// Other players: the shirt (drawn tinted with their colour) comes first.
     person: Vec<Part>,
+    /// The same parts in the same order, textured by a skin: [wide arms, slim arms].
+    skinned: [Vec<Part>; 2],
+}
+
+/// One pixel of a skin in blocks: a player is 32 of them tall.
+const PIXEL: f32 = 1.8 / 32.0;
+
+/// A box of a skinned model: `lo` to `hi` in pixels from the part's pivot (the model faces
+/// +x, its right side is +z), showing the box of `size` (w, h, d) unfolded at `uv`. An
+/// `outer` layer is drawn from both sides, as it has holes.
+fn skin_box(m: &mut MeshData, lo: [f32; 3], hi: [f32; 3], uv: (usize, usize), size: (usize, usize, usize), outer: bool) {
+    let start = m.vertices.len();
+    let first = m.indices.len();
+    shade_box(m, lo.map(|v| v * PIXEL), hi.map(|v| v * PIXEL), [1.0; 3]);
+    let rects = crate::skin::faces(uv.0, uv.1, size.0, size.1, size.2);
+    let grow = |i: usize, v: &Vert| if v.pos[i] > (lo[i] + hi[i]) * PIXEL / 2.0 { 1.0f32 } else { 0.0 };
+    for (n, v) in m.vertices[start..].iter_mut().enumerate() {
+        let face = n / 4;
+        let (cx, cy, cz) = (grow(0, v), grow(1, v), grow(2, v));
+        // Where the corner is on its face's picture, seen from outside: (right, down).
+        let (s, t) = match face {
+            0 => (cz, 1.0 - cy),
+            1 => (1.0 - cz, 1.0 - cy),
+            2 | 3 => (1.0 - cz, cx),
+            4 => (1.0 - cx, 1.0 - cy),
+            _ => (cx, 1.0 - cy),
+        };
+        let (x, y, w, h) = rects[face];
+        // Kept a hair inside, so an edge never picks up the neighbouring picture.
+        let at = |from: usize, len: usize, k: f32| (from as f32 + 0.01 + k * (len as f32 - 0.02)) / crate::skin::SIZE as f32;
+        v.uv = [at(x, w, s), at(y, h, t)];
+    }
+    if outer {
+        let back: Vec<u16> = m.indices[first..].chunks(3).flat_map(|t| [t[0], t[2], t[1]]).collect();
+        m.indices.extend(back);
+    }
+}
+
+/// The parts of a skinned player, adding their meshes: body, head, right and left legs and
+/// arms in the order of the plain model's.
+fn skinned_parts(meshes: &mut Vec<MeshData>, slim: bool) -> Vec<Part> {
+    // A layer of the body and the outer layer just over it.
+    let mut part = |lo: [f32; 3], hi: [f32; 3], size: (usize, usize, usize), uv: (usize, usize), over: (usize, usize), out: f32, pivot: [f32; 3], swing: Swing| {
+        let mut m = MeshData::default();
+        skin_box(&mut m, lo, hi, uv, size, false);
+        skin_box(&mut m, lo.map(|v| v - out), hi.map(|v| v + out), over, size, true);
+        meshes.push(m);
+        Part { mesh: meshes.len() - 1, pivot: Vec3::from(pivot) * PIXEL, swing }
+    };
+    let arm = if slim { 3 } else { 4 };
+    let a = arm as f32 / 2.0;
+    let shoulder = 4.0 + a;
+    let leg = |z: f32| ([-2.0, -12.0, -2.0], [2.0, 0.0, 2.0], [0.0, 12.0, z]);
+    let (l, r) = (leg(-2.0), leg(2.0));
+    vec![
+        part([-2.0, 0.0, -4.0], [2.0, 12.0, 4.0], (8, 12, 4), (16, 16), (16, 32), 0.25, [0.0, 12.0, 0.0], Swing::Still),
+        part([-4.0, 0.0, -4.0], [4.0, 8.0, 4.0], (8, 8, 8), (0, 0), (32, 0), 0.5, [0.0, 24.0, 0.0], Swing::Still),
+        part(l.0, l.1, (4, 12, 4), (16, 48), (0, 48), 0.25, l.2, Swing::Leg(false)),
+        part(r.0, r.1, (4, 12, 4), (0, 16), (0, 32), 0.25, r.2, Swing::Leg(true)),
+        part([-2.0, -10.0, -a], [2.0, 2.0, a], (arm, 12, 4), (32, 48), (48, 48), 0.25, [0.0, 22.0, -shoulder], Swing::Leg(true)),
+        part([-2.0, -10.0, -a], [2.0, 2.0, a], (arm, 12, 4), (40, 16), (40, 32), 0.25, [0.0, 22.0, shoulder], Swing::Leg(false)),
+    ]
+}
+
+/// The mesh of a skin's right arm, for the view from the player's own eyes.
+pub fn arm_mesh(slim: bool) -> usize {
+    models().skinned[slim as usize][5].mesh
 }
 
 /// The mesh of a boat, centred on the origin with its bottom at y = 0, pointing along +x.
@@ -920,7 +989,8 @@ fn models() -> &'static Models {
             p(arm, [0.0, 1.42, -0.33], Swing::Leg(true)),
             p(arm, [0.0, 1.42, 0.33], Swing::Leg(false)),
         ];
-        Models { meshes, parts, arrow, boat, person }
+        let skinned = [skinned_parts(&mut meshes, false), skinned_parts(&mut meshes, true)];
+        Models { meshes, parts, arrow, boat, person, skinned }
     })
 }
 
@@ -938,6 +1008,8 @@ pub struct Prop {
     pub light: [f32; 2],
     /// The cell it is in, to look the light up.
     pub cell: [i32; 3],
+    /// The skin whose picture the mesh shows, instead of the block textures.
+    pub skin: Option<Arc<Skin>>,
 }
 
 /// The cell a point is in.
@@ -973,7 +1045,7 @@ impl Mobs {
                     Swing::Leg(other) => Mat4::from_rotation_z(swing * 0.6 * if other { -1.0 } else { 1.0 }),
                     Swing::Wiggle(other) => Mat4::from_rotation_y(swing * 0.25 * if other { -1.0 } else { 1.0 }),
                 };
-                out.push(Prop { mesh: PropMesh::Part(part.mesh), model: base * Mat4::from_translation(part.pivot) * turn, tint, light: [1.0, 0.0], cell: cell_of(m.pos) });
+                out.push(Prop { mesh: PropMesh::Part(part.mesh), model: base * Mat4::from_translation(part.pivot) * turn, tint, light: [1.0, 0.0], cell: cell_of(m.pos), skin: None });
             }
         }
         for d in self.drops.iter().filter(|d| close(d.pos)) {
@@ -982,28 +1054,33 @@ impl Mobs {
             let model = Mat4::from_translation(d.pos + vec3(0.0, bob, 0.0))
                 * Mat4::from_rotation_y(time * 1.5 + d.age)
                 * Mat4::from_scale(Vec3::splat(size));
-            out.push(Prop { mesh: PropMesh::Held(d.stack.item.mesh_index()), model, tint: [1.0, 1.0, 1.0], light: [1.0, 0.0], cell: cell_of(d.pos) });
+            out.push(Prop { mesh: PropMesh::Held(d.stack.item.mesh_index()), model, tint: [1.0, 1.0, 1.0], light: [1.0, 0.0], cell: cell_of(d.pos), skin: None });
         }
         for a in self.arrows.iter().filter(|a| close(a.pos)) {
             let dir = a.vel.normalize_or_zero();
             let turn = if dir == Vec3::ZERO { Quat::IDENTITY } else { Quat::from_rotation_arc(Vec3::X, dir) };
-            out.push(Prop { mesh: PropMesh::Part(models.arrow), model: Mat4::from_rotation_translation(turn, a.pos), tint: [1.0, 1.0, 1.0], light: [1.0, 0.0], cell: cell_of(a.pos) });
+            out.push(Prop { mesh: PropMesh::Part(models.arrow), model: Mat4::from_rotation_translation(turn, a.pos), tint: [1.0, 1.0, 1.0], light: [1.0, 0.0], cell: cell_of(a.pos), skin: None });
         }
         out
     }
 }
 
-/// Another player of an online game: where they stand, which way they face and look, how
+/// A player, seen from outside: where they stand, which way they face and look, how
 /// far they have walked (for the stride), their shirt colour and what they hold. The head
 /// turns up and down with the look; the right arm reaches forward with something in hand.
+/// With a skin the model has a skin's proportions; without, the plain one in their colour.
 #[allow(clippy::too_many_arguments)]
-pub fn person_props(pos: Vec3, yaw: f32, pitch: f32, stride: f32, shirt: [f32; 3], held: Option<Item>, hurt: bool, sitting: bool) -> Vec<Prop> {
+pub fn person_props(pos: Vec3, yaw: f32, pitch: f32, stride: f32, shirt: [f32; 3], held: Option<Item>, hurt: bool, sitting: bool, skin: Option<&Arc<Skin>>) -> Vec<Prop> {
     let models = models();
-    let base = Mat4::from_translation(pos - vec3(0.0, if sitting { 0.55 } else { 0.0 }, 0.0)) * Mat4::from_rotation_y(-yaw);
+    let (parts, hip, fist) = match skin {
+        Some(s) => (&models.skinned[s.slim as usize], 0.48, -9.0 * PIXEL),
+        None => (&models.person, 0.55, -0.62),
+    };
+    let base = Mat4::from_translation(pos - vec3(0.0, if sitting { hip } else { 0.0 }, 0.0)) * Mat4::from_rotation_y(-yaw);
     let swing = (stride * 2.0).sin();
     let tint = |t: [f32; 3]| if hurt { [t[0] * 1.6, t[1] * 0.5, t[2] * 0.45] } else { t };
     let mut out = vec![];
-    for (i, part) in models.person.iter().enumerate() {
+    for (i, part) in parts.iter().enumerate() {
         let turn = match (i, part.swing) {
             (1, _) => Mat4::from_rotation_z(pitch.clamp(-1.2, 1.2)),
             // Sitting in a boat: legs forward.
@@ -1013,11 +1090,11 @@ pub fn person_props(pos: Vec3, yaw: f32, pitch: f32, stride: f32, shirt: [f32; 3
             _ => Mat4::IDENTITY,
         };
         let model = base * Mat4::from_translation(part.pivot) * turn;
-        out.push(Prop { mesh: PropMesh::Part(part.mesh), model, tint: tint(if i == 0 { shirt } else { [1.0; 3] }), light: [1.0, 0.0], cell: cell_of(pos) });
+        out.push(Prop { mesh: PropMesh::Part(part.mesh), model, tint: tint(if i == 0 && skin.is_none() { shirt } else { [1.0; 3] }), light: [1.0, 0.0], cell: cell_of(pos), skin: skin.cloned() });
         if i == 5 {
             if let Some(item) = held {
-                let hand = model * Mat4::from_translation(vec3(0.0, -0.62, 0.0)) * Mat4::from_rotation_z(-0.6) * Mat4::from_scale(Vec3::splat(0.3));
-                out.push(Prop { mesh: PropMesh::Held(item.mesh_index()), model: hand, tint: [1.0; 3], light: [1.0, 0.0], cell: cell_of(pos) });
+                let hand = model * Mat4::from_translation(vec3(0.0, fist, 0.0)) * Mat4::from_rotation_z(-0.6) * Mat4::from_scale(Vec3::splat(0.3));
+                out.push(Prop { mesh: PropMesh::Held(item.mesh_index()), model: hand, tint: [1.0; 3], light: [1.0, 0.0], cell: cell_of(pos), skin: None });
             }
         }
     }
@@ -1133,7 +1210,7 @@ mod tests {
         copy.drop_item(Stack::one(Item::Thing(Thing::Apple)), Vec3::ZERO, Vec3::ZERO, 0.0);
         assert!(copy.drops.is_empty());
         assert!(matches!(copy.notes[..], [MobNote::Hit { id: i, .. }, MobNote::Drop { .. }] if i == id));
-        assert!(person_props(Vec3::ZERO, 0.0, 0.0, 0.0, [1.0; 3], Some(Item::Thing(Thing::Apple)), false, false).len() == 7);
+        assert!(person_props(Vec3::ZERO, 0.0, 0.0, 0.0, [1.0; 3], Some(Item::Thing(Thing::Apple)), false, false, None).len() == 7);
     }
 
     #[test]

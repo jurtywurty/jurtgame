@@ -7,6 +7,8 @@
 //! What the server sends comes in 20 times a second; creatures and other players glide
 //! between those updates so they move smoothly.
 
+use crate::skin::Skin;
+use std::sync::Arc;
 use crate::gameplay::{Boat, Game, Note, Screen};
 use crate::mobs::{self, Mob, MobNote, Prop};
 use crate::net::{self, Conn, Container, Down, State, Up, Welcome};
@@ -60,6 +62,8 @@ pub struct Online {
     early: Vec<Down>,
     pub others: HashMap<u32, Other>,
     names: HashMap<u32, String>,
+    /// The other players' skins, for those who have one.
+    skins: HashMap<u32, Arc<Skin>>,
     /// Chat lines and when they came.
     pub chat: VecDeque<(String, f64)>,
     /// The line being typed, while the chat is open.
@@ -80,7 +84,7 @@ pub struct Online {
 }
 
 /// A shirt colour for a name, the same every time.
-fn colour_of(name: &str) -> [f32; 3] {
+pub fn colour_of(name: &str) -> [f32; 3] {
     const COLOURS: [[f32; 3]; 10] = [
         [0.85, 0.3, 0.3],
         [0.3, 0.55, 0.9],
@@ -128,6 +132,7 @@ impl Online {
             early: vec![],
             others: HashMap::new(),
             names: HashMap::new(),
+            skins: HashMap::new(),
             chat: VecDeque::new(),
             typing: None,
             mob_to: HashMap::new(),
@@ -200,7 +205,10 @@ impl Online {
     }
 
     /// The game has just opened the world: from now on it is a copy of the server's.
-    pub fn enter(&mut self, game: &mut Game) {
+    pub fn enter(&mut self, game: &mut Game, skin: Option<&Skin>) {
+        if let Some(s) = skin {
+            self.send(&Up::Skin(s.to_bytes()));
+        }
         game.online = true;
         game.mobs.online = true;
         game.mobs.clear();
@@ -256,6 +264,12 @@ impl Online {
                 Down::Left(id) => {
                     self.names.remove(&id);
                     self.others.remove(&id);
+                    self.skins.remove(&id);
+                }
+                Down::Skin { id, data } => {
+                    if let Some(s) = Skin::from_bytes(&data) {
+                        self.skins.insert(id, Arc::new(s));
+                    }
                 }
                 Down::Chat(t) => self.say(&t),
                 Down::Hurt { damage, from } => {
@@ -496,8 +510,8 @@ impl Online {
     pub fn props(&self, eye: Vec3) -> Vec<Prop> {
         let mut out = vec![];
         let inside = |o: &Other| vec2(o.shown.x - eye.x, o.shown.z - eye.z).length() < 0.6 && (eye.y - o.shown.y).abs() < 2.0;
-        for o in self.others.values().filter(|o| !o.state.dead && !inside(o)) {
-            out.extend(mobs::person_props(o.shown, o.yaw, o.pitch, o.state.stride, o.colour, o.state.held, o.state.hurt, o.state.boat.is_some()));
+        for (id, o) in self.others.iter().filter(|(_, o)| !o.state.dead && !inside(o)) {
+            out.extend(mobs::person_props(o.shown, o.yaw, o.pitch, o.state.stride, o.colour, o.state.held, o.state.hurt, o.state.boat.is_some(), self.skins.get(id)));
         }
         out
     }

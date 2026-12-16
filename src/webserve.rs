@@ -97,6 +97,21 @@ fn content_type(name: &str) -> &'static str {
     }
 }
 
+/// Tells the game that its page came from a server, not an ordinary website: it then
+/// offers only that server (see `web/net.js`).
+const SERVER_MARK: &str = "<meta name=\"jurtgame-server\">";
+
+fn mark_page(page: Vec<u8>) -> Vec<u8> {
+    match String::from_utf8(page) {
+        Ok(text) => match text.find("<head>") {
+            Some(at) => format!("{}{SERVER_MARK}{}", &text[..at + 6], &text[at + 6..]),
+            None => format!("{SERVER_MARK}{text}"),
+        }
+        .into_bytes(),
+        Err(e) => e.into_bytes(),
+    }
+}
+
 /// A file of the web game. Only plain names inside the `web` folder are served.
 fn serve_file(stream: &mut TcpStream, web: &Path, path: &str, server_name: &str) -> std::io::Result<()> {
     let path = path.split(['?', '#']).next().unwrap_or("/");
@@ -104,7 +119,10 @@ fn serve_file(stream: &mut TcpStream, web: &Path, path: &str, server_name: &str)
     let name = if name.is_empty() { "index.html" } else { name };
     let plain = !name.contains("..") && !name.contains('\\') && !name.contains("//") && !name.contains('\0') && name.split('/').all(|p| !p.starts_with('.'));
     if plain {
-        if let Ok(bytes) = std::fs::read(web.join(name)) {
+        if let Ok(mut bytes) = std::fs::read(web.join(name)) {
+            if name == "index.html" {
+                bytes = mark_page(bytes);
+            }
             return respond(stream, "200 OK", content_type(name), &bytes);
         }
     }
@@ -144,12 +162,13 @@ mod tests {
         let dir = std::env::temp_dir().join(format!("jurtgame-web-test-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(dir.join("web")).unwrap();
-        std::fs::write(dir.join("web/index.html"), "<p>the game</p>").unwrap();
+        std::fs::write(dir.join("web/index.html"), "<head></head><p>the game</p>").unwrap();
         std::fs::write(dir.join("web/game.wasm"), [0, 97, 115, 109]).unwrap();
         std::fs::write(dir.join("secret.txt"), "no").unwrap();
         let web = dir.join("web");
         for (request, status, has) in [
-            ("GET / HTTP/1.1\r\nHost: x\r\n\r\n", "200 OK", "<p>the game</p>"),
+            // The page is marked as a server's own.
+            ("GET / HTTP/1.1\r\nHost: x\r\n\r\n", "200 OK", "<head><meta name=\"jurtgame-server\"></head><p>the game</p>"),
             ("GET /game.wasm?v=3 HTTP/1.1\r\n\r\n", "200 OK", "application/wasm"),
             ("GET /nothing HTTP/1.1\r\n\r\n", "404", "not found"),
             ("GET /../secret.txt HTTP/1.1\r\n\r\n", "404", "not found"),

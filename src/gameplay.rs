@@ -1245,6 +1245,7 @@ impl Game {
                     tint: if b.shake > 0.0 { [1.4, 0.8, 0.8] } else { [1.0; 3] },
                     light: [1.0, 0.0],
                     cell: mobs::cell_of(b.pos),
+                    skin: None,
                 }
             })
             .collect()
