@@ -26,6 +26,7 @@ mod skin;
 mod sky;
 mod survival;
 mod textures;
+mod icons;
 mod touch;
 mod world;
 // The server program's own parts, here so their tests run with the game's.
@@ -38,6 +39,7 @@ mod webserve;
 
 use std::sync::Arc;
 use macroquad::prelude::*;
+use icons::Icon;
 // Shared with the server program, which is built from the same files.
 pub use shared::{break_cube, edit, fill, rebuild, rgb, spawn_point, NoRemesh, Remesh, DEFAULT_HOTBAR, FACES, MAX_QUADS, VERSION};
 use render::{MeshData, Renderer, Scene, Vert, LIT};
@@ -118,11 +120,26 @@ fn ray_through(p: Vec2, mvp: Mat4, eye: Vec3, screen: Vec2) -> Vec3 {
 }
 
 /// A round touch button.
-fn touch_button(r: Rect, text: &str, lit: bool) {
+fn touch_button(r: Rect, icon: Icon, lit: bool) {
     let c = r.center();
     draw_circle(c.x, c.y, r.w / 2.0, if lit { Color::new(1.0, 0.45, 0.8, 0.55) } else { Color::new(0.0, 0.0, 0.0, 0.35) });
     draw_circle_lines(c.x, c.y, r.w / 2.0, 2.0, Color::new(1.0, 1.0, 1.0, 0.5));
-    label(text, c.x, c.y + r.h * 0.07, r.h * 0.21, r.w * 0.82);
+    icons::draw(icon, c, r.h * 0.26);
+}
+
+/// One of the small touch buttons along the top, or the one after the hotbar.
+fn icon_button(r: Rect, icon: Icon) {
+    draw_rectangle(r.x, r.y, r.w, r.h, Color::new(0.0, 0.0, 0.0, 0.45));
+    icons::draw(icon, r.center(), r.h * 0.34);
+}
+
+/// Closes the inventory: a cross for fingers, the word for the mouse.
+fn close_button(r: Rect, touching: bool) {
+    if touching {
+        icon_button(r, Icon::Close);
+    } else {
+        button(r, "CLOSE");
+    }
 }
 
 /// The CHAT button of online games on phones, left of PAUSE.
@@ -2606,7 +2623,7 @@ async fn amain() {
         } else if let (true, Some((i, _))) = (place && !frozen, boat_hit) {
             hand.swing(Swing::Place);
             game.riding = Some(i);
-            let how = if touching { "TAP GET OUT TO LEAVE".to_string() } else { binds.get(A::Sneak).label().to_string() };
+            let how = if touching { "TAP THE EXIT BUTTON TO LEAVE".to_string() } else { binds.get(A::Sneak).label().to_string() };
             toast = (if touching { how } else { format!("{how} TO GET OUT") }, 2.5);
         } else if let (true, Some((id, _)), Some(o)) = (brk && !frozen, player_hit, &online) {
             hand.swing(Swing::Break);
@@ -2819,11 +2836,11 @@ async fn amain() {
             draw_circle(centre.x, centre.y, at.radius, Color::new(0.0, 0.0, 0.0, 0.3));
             draw_circle_lines(centre.x, centre.y, at.radius, 2.0, Color::new(1.0, 1.0, 1.0, 0.5));
             draw_circle(knob.x, knob.y, at.radius * 0.45, Color::new(1.0, 1.0, 1.0, 0.55));
-            let (up, down) = if hax.fly { ("UP", "DOWN") } else { ("JUMP", "SNEAK") };
+            let (up, down) = if hax.fly { (Icon::FlyUp, Icon::FlyDown) } else { (Icon::Jump, Icon::Sneak) };
             touch_button(at.jump, up, wishes.jump);
             touch_button(at.sneak, down, wishes.sneak);
             if let Some(c) = context {
-                touch_button(at.action, c.label(), wishes.action);
+                touch_button(at.action, Icon::Do(c), wishes.action);
             }
             // Where a held finger is breaking.
             if let Some(p) = wishes.hold {
@@ -2841,7 +2858,7 @@ async fn amain() {
 
         if inventory_open && game.survival() {
             game.draw_screen(&icons, (PC && !touching).then(|| mouse_position().into()));
-            button(ui.pause, "CLOSE");
+            close_button(ui.pause, touching);
         } else if inventory_open {
             draw_rectangle(0.0, 0.0, screen.x, screen.y, Color::new(0.0, 0.0, 0.0, 0.62));
             label("ITEMS - TAP A SLOT, THEN AN ITEM", mx, screen_height() * 0.1, screen_height() * 0.045, screen_width() * 0.7);
@@ -2857,7 +2874,7 @@ async fn amain() {
                     draw_text(b.name(), r.x + (r.w - m.width) / 2.0, r.y + r.h * 0.9, size, text_colour);
                 }
             }
-            button(ui.pause, "CLOSE");
+            close_button(ui.pause, touching);
         }
 
         if game.survival() && !(inventory_open || game.dead) {
@@ -2881,8 +2898,7 @@ async fn amain() {
         }
 
         if touching && !(inventory_open || game.dead) {
-            draw_rectangle(ui.more.x, ui.more.y, ui.more.w, ui.more.h, Color::new(0.0, 0.0, 0.0, 0.4));
-            label("...", ui.more.x + ui.more.w / 2.0, ui.more.y + ui.more.h * 0.6, ui.more.h * 0.6, ui.more.w);
+            icon_button(ui.more, Icon::Inventory);
         }
 
         frame_ms[frame_n % frame_ms.len()] = get_frame_time() * 1000.0;
@@ -2982,8 +2998,8 @@ async fn amain() {
             draw_keys(held_keys, vec2(size, size * (if hax.cps { 3.3 } else { 2.4 })), screen_height() * 0.06);
         }
         if touching && !inventory_open && !paused {
-            button(ui.pause, "PAUSE");
-            button(view_button(&ui), "VIEW");
+            icon_button(ui.pause, Icon::Pause);
+            icon_button(view_button(&ui), Icon::View);
         }
         if paused {
             draw_rectangle(0.0, 0.0, screen.x, screen.y, Color::new(0.0, 0.0, 0.0, 0.62));
@@ -3017,7 +3033,7 @@ async fn amain() {
         if let Some(o) = &online {
             o.draw_chat(screen);
             if touching && !(paused || inventory_open || game.dead || settings.open || hax.open) {
-                velvet_button(chat_button(&ui), "CHAT");
+                icon_button(chat_button(&ui), Icon::Chat);
             }
         }
         if let (Ok(path), true) = (std::env::var("JURTGAME_SHOT"), std::env::var_os("JURTGAME_SCENE").is_some() || online.is_some()) {

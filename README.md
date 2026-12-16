@@ -70,10 +70,10 @@ For phones, phone browsers and touchscreens on Linux and Windows. They appear wh
 
 - **Joystick:** walk. **Drag anywhere else:** look.
 - **Tap** something in the world to use it or place a block there; tap a creature to hit it, or a boat to get in. **Hold** to break or mine what is under your finger.
-- **JUMP** and **SNEAK** (stays on until tapped again). In creative, tap JUMP twice to fly; the buttons become UP and DOWN.
-- The **third button** changes with what is in front of the crosshair and in your hand: ATTACK, DOOR, USE, PLACE, EAT, SHOOT, BOARD or GET OUT.
-- **Hotbar:** tap to pick a slot; tap the one you hold, or `...`, for the inventory; in survival, hold a slot to throw one of its items.
-- **Top right:** PAUSE, VIEW (camera) and, online, CHAT.
+- **Jump** (arrow up) and **sneak** (arrow down, stays on until tapped again). In creative, tap jump twice to fly; the buttons become double arrows for up and down.
+- The **third button** changes with what is in front of the crosshair and in your hand: sword (attack), door, touch dot (use), cube (place), apple (eat), bow (shoot), boat (board) or exit arrow (get out).
+- **Hotbar:** tap to pick a slot; tap the one you hold, or the four squares, for the inventory; in survival, hold a slot to throw one of its items.
+- **Top right:** pause, camera view (eye) and, online, chat (speech bubble).
 
 In the inventory: in creative, tap a hotbar slot and then a block to put in it. In survival, tap a stack to pick it up and tap again to put it down.
 

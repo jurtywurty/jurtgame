@@ -29,21 +29,6 @@ pub enum Context {
     Shoot,
 }
 
-impl Context {
-    pub fn label(self) -> &'static str {
-        match self {
-            Context::Attack => "ATTACK",
-            Context::Board => "BOARD",
-            Context::GetOut => "GET OUT",
-            Context::Door => "DOOR",
-            Context::Use => "USE",
-            Context::Place => "PLACE",
-            Context::Eat => "EAT",
-            Context::Shoot => "SHOOT",
-        }
-    }
-}
-
 /// Where the controls are.
 pub struct Layout {
     /// The joystick's centre when no finger is on it, and how far its knob travels.
