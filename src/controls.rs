@@ -34,7 +34,7 @@ pub enum Action {
     NextItem,
     Pause,
     Settings,
-    Hax,
+    Cheats,
     Fly,
     Noclip,
     Scaffold,
@@ -70,7 +70,7 @@ pub const ACTIONS: [Action; 33] = [
     Action::NextItem,
     Action::Pause,
     Action::Settings,
-    Action::Hax,
+    Action::Cheats,
     Action::Fly,
     Action::Noclip,
     Action::Scaffold,
@@ -112,7 +112,7 @@ impl Action {
             Action::NextItem => "NEXT ITEM",
             Action::Pause => "PAUSE",
             Action::Settings => "SETTINGS",
-            Action::Hax => "HAX MENU",
+            Action::Cheats => "CHEATS MENU",
             Action::Fly => "FLY",
             Action::Noclip => "NOCLIP",
             Action::Scaffold => "SCAFFOLD",
@@ -156,7 +156,7 @@ impl Action {
             Action::NextItem => RightBracket,
             Action::Pause => Escape,
             Action::Settings => Tab,
-            Action::Hax => H,
+            Action::Cheats => H,
             Action::Fly => F,
             Action::Noclip => N,
             Action::Scaffold => G,
@@ -383,6 +383,8 @@ impl Binds {
     /// Reads one settings line; false if it is not a binding.
     pub fn read(&mut self, key: &str, value: &str) -> bool {
         let Some(name) = key.strip_prefix("bind_") else { return false };
+        // What the CHEATS menu's binding was saved as before 1.3.0.
+        let name = if name == "hax" { "cheats" } else { name };
         if let (Some(a), Some(b)) = (ACTIONS.iter().find(|a| a.key() == name), Bind::from_text(value)) {
             self.0[a.index()] = b;
         }

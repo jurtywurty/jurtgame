@@ -5,6 +5,7 @@
 //! out at night and in deep caves: zombies walk at you, spiders leap and climb, skeletons
 //! keep their distance and shoot. Zombies and skeletons burn in daylight.
 
+use crate::survival::Difficulty;
 use crate::render::{MeshData, Vert, LIT};
 use crate::survival::{Inventory, Stack};
 use crate::skin::Skin;
@@ -172,6 +173,8 @@ pub enum MobNote {
 
 #[derive(Default)]
 pub struct Mobs {
+    /// How hard monsters hit; in peaceful there are none.
+    pub difficulty: Difficulty,
     pub list: Vec<Mob>,
     pub drops: Vec<Drop>,
     pub arrows: Vec<Arrow>,
@@ -371,6 +374,12 @@ impl Mobs {
     #[allow(clippy::too_many_arguments)]
     pub fn update(&mut self, world: &World, players: &[(Vec3, bool)], dt: f32, night: bool, day: bool, monsters: bool, inv: Option<&mut Inventory>, light: &dyn Fn([i32; 3]) -> (u8, u8)) -> Report {
         let mut report = Report::default();
+        let peaceful = self.difficulty == Difficulty::Peaceful;
+        if peaceful {
+            self.list.retain(|m| !m.kind.hostile());
+            self.arrows.retain(|a| a.by_player);
+        }
+        let monsters = monsters && !peaceful;
         if dt <= 0.0 || self.still || players.is_empty() {
             return report;
         }
@@ -517,6 +526,9 @@ impl Mobs {
         }
         self.update_arrows(world, players, dt, &mut report);
         self.update_drops(world, players[0].0, dt, inv, &mut report);
+        for hit in &mut report.hits {
+            hit.1 *= self.difficulty.damage();
+        }
         report
     }
 

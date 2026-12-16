@@ -1,9 +1,11 @@
-//! Hax: cheats split into tabs. Movement, building and world tricks.
+//! Cheats, split into tabs. Movement, building and world tricks.
 
-pub const TABS: [&str; 6] = ["MOVE", "BUILD", "ITEM", "WORLD", "FUN", "HUD"];
+pub const TABS: [&str; 7] = ["MOVE", "BUILD", "ITEM", "WORLD", "FUN", "HUD", "MODE"];
+/// The tab for changing game mode, offered in single-player only.
+pub const MODE_TAB: usize = 6;
 
 #[derive(Clone, Copy)]
-pub struct Hax {
+pub struct Cheats {
     pub open: bool,
     /// Index into `TABS`.
     pub tab: usize,
@@ -44,6 +46,8 @@ pub struct Hax {
 pub enum Action {
     None,
     Back,
+    /// Switch between survival and creative.
+    ToggleMode,
     TpSpawn,
     TpSky,
     /// Jump to the next of sunrise, noon, sunset and midnight.
@@ -73,9 +77,9 @@ const SIDES: [f32; 3] = [1.0, -1.0, 0.0];
 /// Speed of the whole game.
 const TIMES: [f32; 4] = [1.0, 0.5, 2.0, 0.25];
 
-impl Default for Hax {
+impl Default for Cheats {
     fn default() -> Self {
-        Hax {
+        Cheats {
             open: false,
             tab: 0,
             scaffold: false,
@@ -106,7 +110,7 @@ fn on(b: bool) -> &'static str {
     if b { "ON" } else { "OFF" }
 }
 
-impl Hax {
+impl Cheats {
     pub fn speed(&self) -> f32 {
         SPEEDS[self.speed]
     }
@@ -149,7 +153,7 @@ impl Hax {
 
     /// Every cheat off, for survival. The HUD extras and the held item's looks stay.
     pub fn survival_reset(&mut self) {
-        *self = Hax { open: self.open, tab: self.tab, cps: self.cps, keys: self.keys, spin: self.spin, size: self.size, side: self.side, ..Hax::default() };
+        *self = Cheats { open: self.open, tab: self.tab, cps: self.cps, keys: self.keys, spin: self.spin, size: self.size, side: self.side, ..Cheats::default() };
     }
 
     /// Game speed multiplier.
@@ -158,8 +162,9 @@ impl Hax {
     }
 
     /// Button labels of the current tab. The last one always closes the menu.
-    pub fn rows(&self, rainbow: bool) -> Vec<String> {
+    pub fn rows(&self, rainbow: bool, survival: bool) -> Vec<String> {
         match self.tab {
+            MODE_TAB => vec![format!("GAME MODE: {}", if survival { "SURVIVAL" } else { "CREATIVE" }), "BACK".into()],
             0 => vec![
                 format!("SPEED: {}x", self.speed()),
                 format!("GRAVITY: {}%", (self.gravity() * 100.0).round()),
@@ -196,7 +201,7 @@ impl Hax {
                 "NEXT TIME OF DAY".into(),
                 "TP TO SPAWN".into(),
                 "TP TO SKY".into(),
-                "RESET ALL HAX".into(),
+                "RESET ALL CHEATS".into(),
                 "BACK".into(),
             ],
             5 => vec![
@@ -218,7 +223,7 @@ impl Hax {
 
     /// Taps a row of the current tab.
     pub fn tap(&mut self, row: usize) -> Action {
-        if row + 1 >= self.rows(false).len() {
+        if row + 1 >= self.rows(false, false).len() {
             self.open = false;
             return Action::Back;
         }
@@ -241,6 +246,7 @@ impl Hax {
             (2, 1) => next(&mut self.size, SIZES.len()),
             (2, 2) => next(&mut self.side, SIDES.len()),
             (2, _) => return Action::Rainbow,
+            (MODE_TAB, _) => return Action::ToggleMode,
             (3, 0) => self.fullbright = !self.fullbright,
             (3, 1) => return Action::NextTime,
             (4, 0) => self.air_jump = !self.air_jump,
@@ -255,7 +261,7 @@ impl Hax {
             (3, 3) => return Action::TpSky,
             _ => {
                 let (open, tab) = (self.open, self.tab);
-                *self = Hax { open, tab, ..Hax::default() };
+                *self = Cheats { open, tab, ..Cheats::default() };
             }
         }
         Action::None
@@ -275,24 +281,24 @@ mod tests {
     #[test]
     fn every_tab_ends_with_back_and_every_other_row_does_something() {
         for tab in 0..TABS.len() {
-            let mut h = Hax { tab, open: true, ..Hax::default() };
-            let rows = h.rows(false);
-            assert!(rows.len() >= 3 && rows.len() <= 7, "tab {tab} does not fit the screen");
+            let mut h = Cheats { tab, open: true, ..Cheats::default() };
+            let rows = h.rows(false, false);
+            assert!(rows.len() >= 2 && rows.len() <= 7, "tab {tab} does not fit the screen");
             assert_eq!(h.tap(rows.len() - 1), Action::Back);
             assert!(!h.open);
             for row in 0..rows.len() - 1 {
                 // Not at the defaults, so that RESET ALL has something to reset.
-                let mut h = Hax { tab, fullbright: true, ..Hax::default() };
-                let before = h.rows(false);
+                let mut h = Cheats { tab, fullbright: true, ..Cheats::default() };
+                let before = h.rows(false, false);
                 let action = h.tap(row);
-                assert!(h.rows(false) != before || action != Action::None, "tab {tab} row {row} does nothing");
+                assert!(h.rows(false, false) != before || action != Action::None, "tab {tab} row {row} does nothing");
             }
         }
     }
 
     #[test]
     fn options_cycle_and_wrap() {
-        let mut h = Hax::default();
+        let mut h = Cheats::default();
         for _ in 0..4 {
             for row in [0, 1, 2] {
                 h.tap(row);
@@ -311,7 +317,7 @@ mod tests {
             h.tap(3);
         }
         assert_eq!(h.break_wait(), 0.0);
-        assert!(h.rows(false)[3].contains("INSTANT"));
+        assert!(h.rows(false, false)[3].contains("INSTANT"));
         h.tap(3);
         assert_eq!(h.break_wait(), 1.0);
         h.tab = 2;
@@ -324,7 +330,7 @@ mod tests {
 
     #[test]
     fn actions_are_reported_and_reset_clears_everything_but_the_menu() {
-        let mut h = Hax { tab: 3, open: true, ..Hax::default() };
+        let mut h = Cheats { tab: 3, open: true, ..Cheats::default() };
         assert_eq!(h.tap(1), Action::NextTime);
         assert_eq!(h.tap(2), Action::TpSpawn);
         assert_eq!(h.tap(3), Action::TpSky);
@@ -333,7 +339,7 @@ mod tests {
         h.tab = 3;
         h.tab = 2;
         assert_eq!(h.tap(3), Action::Rainbow);
-        assert!(h.rows(true)[3].contains("ON") && h.rows(false)[3].contains("OFF"));
+        assert!(h.rows(true, false)[3].contains("ON") && h.rows(false, false)[3].contains("OFF"));
         h.tab = 3;
         h.fly = true;
         h.noclip = true;

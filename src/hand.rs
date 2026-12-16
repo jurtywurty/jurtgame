@@ -14,7 +14,7 @@ const PLACE_SECONDS: f32 = 0.28;
 const BREAK_SECONDS: f32 = 0.32;
 const SWAP_SECONDS: f32 = 0.2;
 
-/// How the held item is shown, set by the hax.
+/// How the held item is shown, set in the cheats menu.
 #[derive(Clone, Copy)]
 pub struct Style {
     /// Spin angle around the item's own vertical axis, in radians.

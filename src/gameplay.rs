@@ -7,7 +7,7 @@ use crate::mobs::{self, Mobs};
 use crate::sound::{Material, Sfx};
 use crate::rainbow::{draw_rectangle, draw_rectangle_lines, draw_text};
 use crate::Remesh;
-use crate::survival::{self, *};
+use crate::survival::{Difficulty, self, *};
 use crate::liquid::Liquids;
 use crate::world::{Block, Door, Hit, Liquid, Sign, World, H, SIDES};
 use macroquad::prelude::{measure_text, screen_height, screen_width, vec2, vec3, Color, Rect, Texture2D, Vec2, Vec3, BLACK, WHITE};
@@ -37,6 +37,11 @@ pub enum SlotRef {
 
 pub struct Game {
     pub mode: GameMode,
+    /// Set with `set_difficulty`, so the creatures hear of it.
+    pub difficulty: Difficulty,
+    pub keep_inventory: bool,
+    /// Time until health comes back a little in peaceful.
+    mend: f32,
     pub health: f32,
     pub spawn: [f32; 3],
     pub inv: Inventory,
@@ -271,8 +276,12 @@ impl Game {
     pub fn from_save(save: &SurvivalSave, seed: u64) -> Game {
         let mut mobs = Mobs::new(seed);
         mobs::restore(&mut mobs, &save.animals);
+        mobs.difficulty = save.difficulty;
         Game {
             mode: save.mode,
+            difficulty: save.difficulty,
+            keep_inventory: save.keep_inventory,
+            mend: 0.0,
             health: save.health.clamp(0.5, MAX_HEALTH),
             spawn: save.spawn,
             inv: save.inv.clone(),
@@ -333,11 +342,26 @@ impl Game {
                 v
             },
             boats: self.boats.iter().map(|b| (b.pos.to_array(), b.yaw)).collect(),
+            difficulty: self.difficulty,
+            keep_inventory: self.keep_inventory,
         }
     }
 
     pub fn survival(&self) -> bool {
         self.mode == GameMode::Survival
+    }
+
+    pub fn set_difficulty(&mut self, difficulty: Difficulty) {
+        self.difficulty = difficulty;
+        self.mobs.difficulty = difficulty;
+    }
+
+    /// Changes between survival and creative in the middle of play.
+    pub fn set_mode(&mut self, mode: GameMode) {
+        self.mode = mode;
+        self.fall_top = None;
+        self.mining = None;
+        (self.air, self.fire, self.hurt) = (MAX_AIR, 0.0, 0.0);
     }
 
     fn roll(&mut self) -> f32 {
@@ -375,7 +399,7 @@ impl Game {
         true
     }
 
-    /// Everything carried falls where the player died.
+    /// Everything carried falls where the player died, unless the inventory is kept.
     pub fn die(&mut self, pos: [f32; 3]) {
         if self.dead {
             return;
@@ -384,7 +408,15 @@ impl Game {
         self.dead = true;
         self.screen = None;
         crate::sound::emit(Sfx::Death, None);
-        let mut all = self.inv.take_all();
+        if self.keep_inventory {
+            // What was picked up in an item screen goes back with the rest.
+            if let Some(c) = self.carried {
+                if self.inv.add(c).is_none() {
+                    self.carried = None;
+                }
+            }
+        }
+        let mut all = if self.keep_inventory { vec![] } else { self.inv.take_all() };
         all.extend(self.carried.take());
         let at = Vec3::from(pos) + vec3(0.0, 1.0, 0.0);
         self.mobs.scatter(all, at);
@@ -441,6 +473,11 @@ impl Game {
         self.mobs.drops.retain(|d| !matches!(world.get(d.pos.x.floor() as i32, d.pos.y.floor() as i32, d.pos.z.floor() as i32).liquid(), Some((Liquid::Lava, _))));
         if dt > 0.0 {
             self.breathe(world, pos, dt);
+            self.mend = (self.mend - dt).max(0.0);
+            if self.difficulty == Difficulty::Peaceful && self.survival() && !self.dead && self.mend <= 0.0 {
+                self.mend = 2.0;
+                self.health = (self.health + 1.0).min(MAX_HEALTH);
+            }
         }
         for f in self.furnaces.values_mut() {
             f.tick(furnace_dt);
@@ -1794,11 +1831,11 @@ pub fn death_buttons() -> [Rect; 2] {
     [rows[2], rows[3]]
 }
 
-pub fn draw_death() {
+pub fn draw_death(kept: bool) {
     let (sw, sh) = (screen_width(), screen_height());
     draw_rectangle(0.0, 0.0, sw, sh, Color::new(0.45, 0.0, 0.0, 0.55));
     crate::label("YOU DIED", sw / 2.0, sh * 0.24, sh * 0.11, sw * 0.8);
-    crate::label("YOUR ITEMS WERE DROPPED WHERE YOU FELL", sw / 2.0, sh * 0.32, sh * 0.04, sw * 0.9);
+    crate::label(if kept { "YOU KEPT YOUR ITEMS" } else { "YOUR ITEMS WERE DROPPED WHERE YOU FELL" }, sw / 2.0, sh * 0.32, sh * 0.04, sw * 0.9);
     let [a, b] = death_buttons();
     crate::velvet_button(a, "RESPAWN");
     crate::velvet_button(b, "SAVE AND QUIT TO MENU");
@@ -1845,6 +1882,50 @@ mod tests {
         // Creative players take no damage at all.
         let mut c = game(GameMode::Creative);
         assert!(!c.damage(100.0, None, [0.0; 3]));
+    }
+
+    #[test]
+    fn keeping_the_inventory_and_peaceful_mending() {
+        let mut g = game(GameMode::Survival);
+        g.keep_inventory = true;
+        g.inv.add(Stack::new(Item::Block(Block::Dirt), 5));
+        g.damage(100.0, None, [3.0, 4.0, 5.0]);
+        assert!(g.dead && g.mobs.drops.is_empty());
+        g.respawn();
+        assert_eq!(g.inv.count(Item::Block(Block::Dirt)), 5);
+        g.set_difficulty(Difficulty::Peaceful);
+        g.mobs.list.push(mobs::Mob::new(mobs::Kind::Zombie, vec3(9.5, 2.0, 8.5), 0.0));
+        g.health = 10.0;
+        let world = flat();
+        for _ in 0..100 {
+            g.update(&world, [8.5, 2.0, 8.5], 0.05, 0.05, true, false, &|_| (0, 0));
+        }
+        assert!(g.health >= 12.0, "health comes back");
+        assert!(g.mobs.list.iter().all(|m| !m.kind.hostile()), "no monsters");
+        // Kept only when changed, and read back.
+        let save = g.to_save();
+        assert_eq!(SurvivalSave::decode(&save.encode()).unwrap(), save);
+        let plain = game(GameMode::Survival).to_save();
+        assert_eq!(SurvivalSave::decode(&plain.encode()).unwrap(), plain);
+        assert_eq!(save.encode().len() - plain.encode().len() > 0, true);
+    }
+
+    #[test]
+    fn harder_monsters_hit_harder() {
+        let world = flat();
+        let hit = |difficulty| {
+            let mut g = game(GameMode::Survival);
+            g.set_difficulty(difficulty);
+            g.mobs.list.push(mobs::Mob::new(mobs::Kind::Zombie, vec3(9.0, 2.0, 8.5), 0.0));
+            for _ in 0..40 {
+                g.update(&world, [8.5, 2.0, 8.5], 0.05, 0.05, false, false, &|_| (15, 15));
+                if g.health < MAX_HEALTH {
+                    break;
+                }
+            }
+            MAX_HEALTH - g.health
+        };
+        assert_eq!((hit(Difficulty::Easy), hit(Difficulty::Normal), hit(Difficulty::Hard)), (1.5, 3.0, 4.5));
     }
 
     #[test]

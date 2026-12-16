@@ -22,7 +22,7 @@ use crate::light;
 use crate::net::{self, BoatView, Conn, Container, Down, DropView, MobView, Snapshot, State, Up, Welcome};
 use crate::save;
 use crate::sound::{self, Sfx};
-use crate::survival::{GameMode, Stack, SurvivalSave, CHEST_SLOTS, SIGN_LINE};
+use crate::survival::{Difficulty, GameMode, Stack, SurvivalSave, CHEST_SLOTS, SIGN_LINE};
 use crate::webserve;
 use crate::world::{Block, World, WorldSize, WorldType, CHUNK};
 use macroquad::prelude::{vec2, vec3, Vec2, Vec3};
@@ -54,7 +54,10 @@ pub struct Config {
     pub password: String,
     /// Players must set a password for their name when they first join.
     pub require_name_password: bool,
+    /// The game mode of players who have not been given one of their own.
     pub mode: GameMode,
+    pub difficulty: Difficulty,
+    pub keep_inventory: bool,
     pub monsters: bool,
     pub pvp: bool,
     /// Seconds in a day; 0 stops the time of day.
@@ -77,6 +80,8 @@ impl Default for Config {
             password: String::new(),
             require_name_password: false,
             mode: GameMode::Survival,
+            difficulty: Difficulty::Normal,
+            keep_inventory: false,
             monsters: true,
             pvp: true,
             day: 300.0,
@@ -136,6 +141,8 @@ impl Config {
                 }
                 "require_name_password" => flag(v).map(|f| c.require_name_password = f).is_some(),
                 "gamemode" => parse_mode(v).map(|m| c.mode = m).is_some(),
+                "difficulty" => Difficulty::parse(v).map(|d| c.difficulty = d).is_some(),
+                "keep_inventory" => flag(v).map(|f| c.keep_inventory = f).is_some(),
                 "monsters" => flag(v).map(|f| c.monsters = f).is_some(),
                 "pvp" => flag(v).map(|f| c.pvp = f).is_some(),
                 "day_length" => v.parse::<f32>().ok().filter(|d| *d == 0.0 || (10.0..=86_400.0).contains(d)).map(|d| c.day = d).is_some(),
@@ -173,6 +180,18 @@ impl Config {
         (c, problems)
     }
 
+    /// The part of `server.txt` for the settings newer than the file may be.
+    fn rules_text(&self) -> String {
+        format!(
+            "# peaceful (no monsters), easy, normal or hard\n\
+             difficulty={}\n\
+             # Players keep what they carry when they die.\n\
+             keep_inventory={}\n",
+            self.difficulty.name().to_lowercase(),
+            on_off(self.keep_inventory),
+        )
+    }
+
     pub fn to_text(&self) -> String {
         format!(
             "# jurtgame server settings: one name=value a line; lines starting with # are notes.\n\
@@ -189,8 +208,9 @@ impl Config {
              # Players can lock their name with a password of their own (typed when they join\n\
              # the first time, or later with /password). With this on, they must.\n\
              require_name_password={}\n\
-             # survival or creative\n\
+             # survival or creative: for players not given a mode of their own\n\
              gamemode={}\n\
+             {}\
              # Monsters at night and in dark caves.\n\
              monsters={}\n\
              # Players can hurt each other.\n\
@@ -220,6 +240,7 @@ impl Config {
             self.password,
             on_off(self.require_name_password),
             self.mode.name().to_lowercase(),
+            self.rules_text(),
             on_off(self.monsters),
             on_off(self.pvp),
             self.day,
@@ -357,6 +378,8 @@ impl Server {
             tries: HashMap::new(),
         };
         s.game.mode = s.config.mode;
+        s.game.set_difficulty(s.config.difficulty);
+        s.game.keep_inventory = s.config.keep_inventory;
         s.world.changes.clear();
         s.save_world();
         Ok(s)
@@ -727,6 +750,7 @@ impl Server {
             }
             log(&format!("{name} set a password for their name"));
         }
+        let mode = self.mode_of(&name);
         // Where they were last time, or a fresh start at the spawn point (beside anyone
         // standing on it).
         let record = std::fs::read(self.player_file(&name)).ok();
@@ -741,21 +765,25 @@ impl Server {
             survival: SurvivalSave::new(self.config.mode, self.spawn),
         });
         player.time = self.time;
-        player.survival.mode = self.config.mode;
+        player.survival.mode = mode;
+        player.survival.difficulty = self.config.difficulty;
+        player.survival.keep_inventory = self.config.keep_inventory;
         let mut signs: Vec<_> = self.game.signs.iter().map(|(k, v)| (*k, v.clone())).collect();
         signs.sort_by_key(|s| s.0);
         player.survival.signs = signs;
         let bytes = save::encode(&self.world, &player, now_secs());
         let c = &mut self.clients[i];
-        (c.name, c.joined, c.mode, c.record) = (name.clone(), true, self.config.mode, record);
+        (c.name, c.joined, c.mode, c.record) = (name.clone(), true, mode, record);
         c.state = State { pos: Vec3::from(player.pos), yaw: player.yaw, pitch: player.pitch, ..Default::default() };
         let id = c.id;
         let welcome = Welcome {
             id,
-            mode: self.config.mode,
+            mode,
             server: self.config.name.clone(),
             motd: self.config.motd.clone(),
             pvp: self.config.pvp,
+            difficulty: self.config.difficulty,
+            keep_inventory: self.config.keep_inventory,
             day: self.config.day,
             world: bytes.len() as u32,
         };
@@ -781,6 +809,62 @@ impl Server {
         } else if !self.config.require_name_password && !self.account_file(&name).exists() {
             self.send_to(i, &Down::Chat("LOCK YOUR NAME WITH /password <new password>".into()));
         }
+    }
+
+    // Game modes of their own ----------------------------------------------------------------
+
+    fn mode_file(&self, name: &str) -> PathBuf {
+        self.dir.join("players").join(format!("{}.mode", name.to_lowercase()))
+    }
+
+    /// The mode given to `name`, if one was.
+    fn own_mode(&self, name: &str) -> Option<GameMode> {
+        parse_mode(std::fs::read_to_string(self.mode_file(name)).ok()?.trim())
+    }
+
+    fn mode_of(&self, name: &str) -> GameMode {
+        self.own_mode(name).unwrap_or(self.config.mode)
+    }
+
+    fn switch_mode(&mut self, i: usize, mode: GameMode) {
+        if self.clients[i].mode != mode {
+            self.clients[i].mode = mode;
+            self.send_to(i, &Down::Mode(mode));
+            self.send_to(i, &Down::Chat(format!("YOU ARE NOW IN {}", mode.name())));
+        }
+    }
+
+    /// Gives `name` a mode of their own, or with `None` the server's default again. They
+    /// need not be online.
+    fn give_mode(&mut self, name: &str, mode: Option<GameMode>) -> Result<(), String> {
+        let file = self.mode_file(name);
+        let done = match mode {
+            Some(m) => write_file(&file, format!("{}\n", m.name().to_lowercase()).as_bytes()),
+            None => std::fs::remove_file(&file).or_else(|e| if e.kind() == std::io::ErrorKind::NotFound { Ok(()) } else { Err(e) }),
+        };
+        done.map_err(|e| {
+            log(&format!("Could not save the game mode of {name}: {e}"));
+            "THE SERVER COULD NOT SAVE THAT".to_string()
+        })?;
+        if let Some(i) = self.named(name) {
+            self.switch_mode(i, mode.unwrap_or(self.config.mode));
+        }
+        Ok(())
+    }
+
+    fn set_default_mode(&mut self, mode: GameMode) {
+        self.config.mode = mode;
+        self.game.mode = mode;
+        self.write_config();
+        for i in 0..self.clients.len() {
+            if self.clients[i].joined && self.own_mode(&self.clients[i].name).is_none() {
+                self.switch_mode(i, mode);
+            }
+        }
+    }
+
+    fn tell_rules(&self) {
+        self.broadcast(&Down::Rules { difficulty: self.config.difficulty, keep_inventory: self.config.keep_inventory }, None);
     }
 
     // Passwords for names ---------------------------------------------------------------------
@@ -1107,7 +1191,9 @@ impl Server {
         match cmd.as_str() {
             "help" | "?" => vec![
                 "COMMANDS: list, say <text>, kick <name>, ban <name>, unban <name>".into(),
-                "gamemode <survival|creative> [name], time <day|night|0-1>, tp <name> <name|x y z|~x ~y ~z>".into(),
+                "gamemode <survival|creative|default> [name], defaultgamemode <survival|creative>".into(),
+                "difficulty <peaceful|easy|normal|hard>, keepinventory <on|off>".into(),
+                "time <day|night|0-1>, tp <name> <name|x y z|~x ~y ~z>".into(),
                 "summon <creature> [name], pvp <on|off>, monsters <on|off>, op <name>, deop <name>, seed, save, stop".into(),
                 "resetpassword <name> (console only: frees a name whose password was forgotten); everyone can use /password".into(),
             ],
@@ -1139,27 +1225,60 @@ impl Server {
                 out(&format!("{name} MAY JOIN AGAIN"))
             }
             "gamemode" | "gm" => {
-                let Some(mode) = words.get(1).and_then(|w| parse_mode(w)) else { return out("USE: gamemode <survival|creative> [name]") };
-                let who = match words.get(2) {
-                    Some(_) => match target(self, 2) {
-                        Ok(v) => v,
-                        Err(e) => return vec![e],
-                    },
-                    None if from.is_some() => from.into_iter().collect(),
-                    // From the console: everyone, and the server's default.
-                    None => {
-                        self.config.mode = mode;
-                        self.game.mode = mode;
-                        self.write_config();
-                        (0..self.clients.len()).filter(|i| self.clients[*i].joined).collect()
-                    }
-                };
-                for i in who {
-                    self.clients[i].mode = mode;
-                    self.send_to(i, &Down::Mode(mode));
-                    self.send_to(i, &Down::Chat(format!("YOU ARE NOW IN {}", mode.name())));
+                let usage = "USE: gamemode <survival|creative|default> [name]";
+                let word = words.get(1).map_or(String::new(), |w| w.to_lowercase());
+                let mode = parse_mode(&word);
+                if mode.is_none() && word != "default" {
+                    return out(usage);
                 }
-                out(&format!("GAME MODE SET TO {}", mode.name()))
+                let name = match (words.get(2), from) {
+                    (Some(n), _) if net::valid_name(n) => n.to_string(),
+                    (Some(_), _) => return out(usage),
+                    (None, Some(i)) => self.clients[i].name.clone(),
+                    // From the console without a name: the server's default.
+                    (None, None) => match mode {
+                        Some(m) => {
+                            self.set_default_mode(m);
+                            return out(&format!("DEFAULT GAME MODE SET TO {}", m.name()));
+                        }
+                        None => return out(usage),
+                    },
+                };
+                match self.give_mode(&name, mode) {
+                    Ok(()) => out(&format!("{name} IS IN {}{}", self.mode_of(&name).name(), if mode.is_none() { " (THE DEFAULT)" } else { "" })),
+                    Err(e) => vec![e],
+                }
+            }
+            "defaultgamemode" => {
+                let Some(mode) = words.get(1).and_then(|w| parse_mode(w)) else { return out("USE: defaultgamemode <survival|creative>") };
+                self.set_default_mode(mode);
+                out(&format!("DEFAULT GAME MODE SET TO {}", mode.name()))
+            }
+            "difficulty" => {
+                let Some(word) = words.get(1) else { return out(&format!("DIFFICULTY: {}", self.config.difficulty.name())) };
+                let Some(d) = Difficulty::parse(word) else { return out("USE: difficulty <peaceful|easy|normal|hard>") };
+                self.config.difficulty = d;
+                self.game.set_difficulty(d);
+                if d == Difficulty::Peaceful {
+                    self.game.mobs.list.retain(|m| !m.kind.hostile());
+                }
+                self.write_config();
+                self.tell_rules();
+                self.say(&format!("DIFFICULTY SET TO {}", d.name()));
+                vec![]
+            }
+            "keepinventory" => {
+                let v = match words.get(1).map(|w| w.to_lowercase()).as_deref() {
+                    Some("on" | "true") => true,
+                    Some("off" | "false") => false,
+                    _ => return out("USE: keepinventory <on|off>"),
+                };
+                self.config.keep_inventory = v;
+                self.game.keep_inventory = v;
+                self.write_config();
+                self.tell_rules();
+                self.say(&format!("KEEP INVENTORY {}", if v { "ON" } else { "OFF" }));
+                vec![]
             }
             "time" => {
                 let t = match words.get(1).map(|w| w.to_lowercase()) {
@@ -1248,6 +1367,9 @@ impl Server {
                 let Some(kind) = words.get(1).and_then(|w| crate::mobs::Kind::ALL.into_iter().find(|k| k.name().eq_ignore_ascii_case(w))) else {
                     return out("USE: summon <pig|cow|chicken|sheep|zombie|skeleton|spider> [name]");
                 };
+                if kind.hostile() && self.config.difficulty == Difficulty::Peaceful {
+                    return out("THERE ARE NO MONSTERS IN PEACEFUL");
+                }
                 let who = match target(self, 2) {
                     Ok(v) if !v.is_empty() => v[0],
                     Ok(_) => return out("USE: summon <creature> <name>"),
@@ -1323,6 +1445,14 @@ pub fn run_dedicated(args: &[String]) {
             let (c, problems) = Config::from_text(&text);
             for p in problems {
                 log(&p);
+            }
+            // A file from an older version: add the new settings to it, keeping the rest.
+            let has = |name: &str| text.lines().any(|l| l.split_once('=').is_some_and(|(k, _)| k.trim().eq_ignore_ascii_case(name)));
+            if !has("difficulty") && !has("keep_inventory") {
+                match std::fs::write(&cfg_file, format!("{}\n\n{}", text.trim_end(), c.rules_text())) {
+                    Ok(()) => log("Added difficulty and keep_inventory to server.txt"),
+                    Err(e) => log(&format!("Could not add to {}: {e}", cfg_file.display())),
+                }
             }
             c
         }
@@ -1537,6 +1667,44 @@ mod tests {
         }
         let why = join_with(port, "Alice", "better-one").err().expect("locked out");
         assert!(why.contains("TOO MANY"), "{why}");
+        stop.store(true, Ordering::Relaxed);
+        thread.join().unwrap();
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn game_modes_and_rules_can_be_changed() {
+        let config = Config { ops: vec!["Alice".into()], ..Default::default() };
+        let (port, stop, thread, dir) = test_server("rules", config);
+        let (mut alice, w, ..) = join(port, "Alice");
+        assert_eq!((w.mode, w.difficulty, w.keep_inventory), (GameMode::Survival, Difficulty::Normal, false));
+        let (mut bob, ..) = join(port, "Bob");
+        // An op gives Bob a mode of his own, and changes the rules.
+        alice.send(&Up::Chat("/gamemode creative bob".into()));
+        bob.wait("creative", |m| matches!(m, Down::Mode(GameMode::Creative)));
+        alice.send(&Up::Chat("/difficulty hard".into()));
+        bob.wait("hard", |m| matches!(m, Down::Rules { difficulty: Difficulty::Hard, .. }));
+        alice.send(&Up::Chat("/keepinventory on".into()));
+        bob.wait("keep", |m| matches!(m, Down::Rules { keep_inventory: true, .. }));
+        let saved = std::fs::read_to_string(dir.join("server.txt")).unwrap();
+        let (saved, problems) = Config::from_text(&saved);
+        assert!(problems.is_empty(), "{problems:?}");
+        assert_eq!((saved.difficulty, saved.keep_inventory), (Difficulty::Hard, true));
+        // Someone who is not online can be given one too.
+        alice.send(&Up::Chat("/gamemode creative Carol".into()));
+        alice.wait("done", |m| matches!(m, Down::Chat(t) if t == "Carol IS IN CREATIVE"));
+        let (_carol, w, _, p) = join(port, "Carol");
+        assert_eq!((w.mode, p.survival.mode, w.difficulty, p.survival.keep_inventory), (GameMode::Creative, GameMode::Creative, Difficulty::Hard, true));
+        // His own mode stays when he comes back and when the default changes.
+        drop(bob);
+        alice.wait("Bob leaving", |m| matches!(m, Down::Left(_)));
+        let (mut bob, w, ..) = join(port, "Bob");
+        assert_eq!(w.mode, GameMode::Creative);
+        alice.send(&Up::Chat("/defaultgamemode creative".into()));
+        alice.wait("creative", |m| matches!(m, Down::Mode(GameMode::Creative)));
+        alice.send(&Up::Chat("/gamemode default bob".into()));
+        alice.send(&Up::Chat("/defaultgamemode survival".into()));
+        bob.wait("survival again", |m| matches!(m, Down::Mode(GameMode::Survival)));
         stop.store(true, Ordering::Relaxed);
         thread.join().unwrap();
         let _ = std::fs::remove_dir_all(&dir);

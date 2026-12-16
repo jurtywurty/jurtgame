@@ -219,6 +219,8 @@ impl Online {
         game.crops.clear();
         if let Some(w) = &self.welcome {
             game.mode = w.mode;
+            game.set_difficulty(w.difficulty);
+            game.keep_inventory = w.keep_inventory;
             self.say(&format!("CONNECTED TO {}", w.server.to_uppercase()));
         }
     }
@@ -299,6 +301,10 @@ impl Online {
                     game.signs.insert(c, lines);
                 }
                 Down::Mode(m) => events.push(Event::Mode(m)),
+                Down::Rules { difficulty, keep_inventory } => {
+                    game.set_difficulty(difficulty);
+                    game.keep_inventory = keep_inventory;
+                }
                 Down::Sound(s, p) => self.heard.push((s, p)),
                 Down::Teleport(p) => events.push(Event::Teleport(p)),
                 Down::List(names) => self.say(&format!("ONLINE: {}", names.join(", "))),

@@ -92,7 +92,7 @@ pub struct Scene {
     pub here: [f32; 2],
     /// Colour of the water or lava the camera is in: everything fades into it, close by.
     pub under: Option<[f32; 3]>,
-    /// Hax: every block as bright as under the open sky.
+    /// Cheats: every block as bright as under the open sky.
     pub fullbright: bool,
 }
 

@@ -16,12 +16,12 @@ use crate::items::Item;
 use crate::mobs::Kind;
 use crate::save;
 use crate::sound::Sfx;
-use crate::survival::{Furnace, GameMode, Slot, Stack, SurvivalSave};
+use crate::survival::{Difficulty, Furnace, GameMode, Slot, Stack, SurvivalSave};
 use crate::world::Block;
 use macroquad::prelude::Vec3;
 
 /// Changes whenever the messages change; players and servers must match.
-pub const PROTOCOL: u16 = 3;
+pub const PROTOCOL: u16 = 4;
 pub const DEFAULT_PORT: u16 = 27615;
 /// Biggest frame either side accepts.
 pub const MAX_FRAME: usize = 1 << 24;
@@ -359,6 +359,8 @@ pub struct Welcome {
     pub server: String,
     pub motd: String,
     pub pvp: bool,
+    pub difficulty: Difficulty,
+    pub keep_inventory: bool,
     /// Seconds in a day; 0 when the time of day stands still.
     pub day: f32,
     /// Bytes of world to come.
@@ -387,6 +389,8 @@ pub enum Down {
     List(Vec<String>),
     /// Another player's skin.
     Skin { id: u32, data: Vec<u8> },
+    /// The server's rules changed.
+    Rules { difficulty: Difficulty, keep_inventory: bool },
 }
 
 fn put_blocks(w: &mut W, blocks: &[([i32; 3], Block)]) {
@@ -398,6 +402,10 @@ fn put_blocks(w: &mut W, blocks: &[([i32; 3], Block)]) {
 
 fn get_blocks(r: &mut R) -> Res<Vec<([i32; 3], Block)>> {
     (0..r.len(13)?).map(|_| Ok((r.cell()?, r.block()?))).collect()
+}
+
+fn difficulty(r: &mut R) -> Res<Difficulty> {
+    Difficulty::from_id(r.u8()?).ok_or_else(|| "unknown difficulty".into())
 }
 
 fn sfx(r: &mut R) -> Res<Sfx> {
@@ -475,7 +483,7 @@ impl Down {
     pub fn encode(&self) -> Vec<u8> {
         let mut w = W::default();
         match self {
-            Down::Welcome(v) => w.u8(0).u32(v.id).u8(v.mode.id()).str(&v.server).str(&v.motd).bool(v.pvp).f32(v.day).u32(v.world),
+            Down::Welcome(v) => w.u8(0).u32(v.id).u8(v.mode.id()).str(&v.server).str(&v.motd).bool(v.pvp).u8(v.difficulty.id()).bool(v.keep_inventory).f32(v.day).u32(v.world),
             Down::Refused(t) => w.u8(1).str(t),
             Down::WorldPart(b) => w.u8(2).bytes(b),
             Down::Blocks(b) => {
@@ -525,6 +533,7 @@ impl Down {
             }
             Down::Teleport(p) => w.u8(14).vec3(*p),
             Down::Skin { id, data } => w.u8(16).u32(*id).bytes(data),
+            Down::Rules { difficulty, keep_inventory } => w.u8(17).u8(difficulty.id()).bool(*keep_inventory),
             Down::List(names) => {
                 w.u8(15).len(names.len());
                 for n in names {
@@ -545,6 +554,8 @@ impl Down {
                 server: r.str()?,
                 motd: r.str()?,
                 pvp: r.bool()?,
+                difficulty: difficulty(&mut r)?,
+                keep_inventory: r.bool()?,
                 day: r.f32()?,
                 world: r.u32()?,
             }),
@@ -585,6 +596,7 @@ impl Down {
             14 => Down::Teleport(r.vec3()?),
             15 => Down::List((0..r.len(1)?).map(|_| r.str()).collect::<Res<_>>()?),
             16 => Down::Skin { id: r.u32()?, data: r.bytes()? },
+            17 => Down::Rules { difficulty: difficulty(&mut r)?, keep_inventory: r.bool()? },
             k => return Err(format!("unknown message {k}")),
         };
         r.end()?;
@@ -664,7 +676,7 @@ mod tests {
             assert!(Up::decode(&e[..e.len() - 1]).is_err() || e.len() == 1, "cut short: {m:?}");
         }
         let downs = vec![
-            Down::Welcome(Welcome { id: 3, mode: GameMode::Survival, server: "S".into(), motd: "M".into(), pvp: true, day: 600.0, world: 12345 }),
+            Down::Welcome(Welcome { id: 3, mode: GameMode::Survival, server: "S".into(), motd: "M".into(), pvp: true, difficulty: Difficulty::Hard, keep_inventory: true, day: 600.0, world: 12345 }),
             Down::Refused("full".into()),
             Down::WorldPart(vec![9; 100]),
             Down::Blocks(vec![([0, 0, 0], Block::Water)]),

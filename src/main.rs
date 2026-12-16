@@ -3,7 +3,7 @@ mod controls;
 mod fx;
 mod gameplay;
 mod hand;
-mod hax;
+mod cheats;
 mod items;
 mod light;
 mod liquid;
@@ -44,7 +44,7 @@ use icons::Icon;
 pub use shared::{break_cube, edit, fill, rebuild, rgb, spawn_point, NoRemesh, Remesh, DEFAULT_HOTBAR, FACES, MAX_QUADS, VERSION};
 use render::{MeshData, Renderer, Scene, Vert, LIT};
 use hand::{Hand, Swing};
-use hax::Hax;
+use cheats::Cheats;
 use gameplay::{Game, Screen};
 use items::{Item, Tool};
 use survival::{GameMode, SurvivalSave};
@@ -536,9 +536,12 @@ fn server_page() -> Option<String> {
     None
 }
 
-/// Hax tabs on offer: in survival only the looks of the held item and the HUD.
-fn hax_tabs(survival: bool) -> Vec<usize> {
-    if survival { vec![2, 5] } else { (0..hax::TABS.len()).collect() }
+/// Cheats tabs on offer: the game mode, and in survival besides it only the looks of the held item and the HUD.
+fn cheats_tabs(survival: bool, online: bool) -> Vec<usize> {
+    // Online the server decides the game mode.
+    let mut tabs = if online { vec![] } else { vec![cheats::MODE_TAB] };
+    tabs.extend(if survival { vec![2, 5] } else { (0..cheats::MODE_TAB).collect() });
+    tabs
 }
 
 /// What the main menu shows while a world is being made or read in the background.
@@ -617,7 +620,7 @@ fn settings_rows(settings: &Settings) -> Vec<Rect> {
     if n <= 6 {
         return menu_rows(n, 0.22);
     }
-    // Long tabs are packed tighter, like the hax menu.
+    // Long tabs are packed tighter, like the cheats menu.
     let (sw, sh) = (screen_width(), screen_height());
     let pitch = 0.78 / n as f32;
     (0..n).map(|i| Rect::new(sw / 2.0 - sh * 0.4, sh * (0.19 + i as f32 * pitch), sh * 0.8, sh * pitch * 0.84)).collect()
@@ -644,32 +647,32 @@ fn draw_settings(settings: &Settings) {
     }
 }
 
-fn hax_rows(hax: &Hax) -> Vec<Rect> {
+fn cheats_rows(cheats: &Cheats) -> Vec<Rect> {
     // Up to seven rows, packed a little tighter than the other menus.
     let (sw, sh) = (screen_width(), screen_height());
-    let n = hax.rows(false).len();
+    let n = cheats.rows(false, false).len();
     let pitch = (0.78 / n as f32).min(0.115);
     (0..n).map(|i| Rect::new(sw / 2.0 - sh * 0.4, sh * (0.19 + i as f32 * pitch), sh * 0.8, sh * pitch * 0.82)).collect()
 }
 
-/// Handles a tap on the hax screen. Returns what the main loop has to do about it.
-fn hax_tap(hax: &mut Hax, p: Vec2, survival: bool) -> hax::Action {
-    let tabs = hax_tabs(survival);
+/// Handles a tap on the cheats screen. Returns what the main loop has to do about it.
+fn cheats_tap(cheats: &mut Cheats, p: Vec2, survival: bool, online: bool) -> cheats::Action {
+    let tabs = cheats_tabs(survival, online);
     if let Some(tab) = tab_rects(tabs.len()).iter().position(|r| r.contains(p)) {
-        hax.tab = tabs[tab];
-        return hax::Action::None;
+        cheats.tab = tabs[tab];
+        return cheats::Action::None;
     }
-    match hax_rows(hax).iter().position(|r| r.contains(p)) {
-        Some(row) => hax.tap(row),
-        None => hax::Action::None,
+    match cheats_rows(cheats).iter().position(|r| r.contains(p)) {
+        Some(row) => cheats.tap(row),
+        None => cheats::Action::None,
     }
 }
 
-fn draw_hax(hax: &Hax, rainbow: bool, survival: bool) {
-    let tabs = hax_tabs(survival);
-    let names: Vec<&str> = tabs.iter().map(|t| hax::TABS[*t]).collect();
-    draw_tabs(&names, tabs.iter().position(|t| *t == hax.tab).unwrap_or(0));
-    for (r, text) in hax_rows(hax).iter().zip(hax.rows(rainbow)) {
+fn draw_cheats(cheats: &Cheats, rainbow: bool, survival: bool, online: bool) {
+    let tabs = cheats_tabs(survival, online);
+    let names: Vec<&str> = tabs.iter().map(|t| cheats::TABS[*t]).collect();
+    draw_tabs(&names, tabs.iter().position(|t| *t == cheats.tab).unwrap_or(0));
+    for (r, text) in cheats_rows(cheats).iter().zip(cheats.rows(rainbow, survival)) {
         velvet_button(*r, &text);
     }
 }
@@ -794,7 +797,7 @@ const SPLASHES: [&str; 32] = [
     "Now with 100% more cubes!", "Held blocks float!", "Made in Rust!", "Velvet smooth!",
     "Mind the gap!", "Bridge responsibly!", "Scaffold is cheating!", "Don't look down!",
     "Touch grass!", "Zero textures!", "Procedurally generated!", "Cube-tastic!",
-    "Sunsets included!", "Now with fog!", "Hax included!", "It's a feature!",
+    "Sunsets included!", "Now with fog!", "Cheats included!", "It's a feature!",
     "Random seed inside!", "Gold is shiny!", "Press jump!", "Hand-placed pixels!",
     "Powered by macroquad!", "Also try noclip!", "Day and night!", "Built block by block!",
     "Pocket sized!", "Saves your world!", "Fly, you fools!", "Swing it!",
@@ -918,7 +921,7 @@ async fn amain() {
     }
     // What is in the settings file, so it is only written when something changed.
     let mut saved_settings = settings.to_text();
-    let mut hax = Hax::default();
+    let mut cheats = Cheats::default();
     // Last 120 frame times for the debug overlay, and a once-a-second solid block count.
     let mut frame_ms = [0.0f32; 120];
     let mut frame_n = 0usize;
@@ -1069,7 +1072,7 @@ async fn amain() {
             game = Game::from_save(&loaded.survival, seed as u64 ^ now_secs());
             if game.survival() {
                 // Cheats stay out of survival; the HUD extras and the held item's looks stay.
-                hax.survival_reset();
+                cheats.survival_reset();
             }
             renderer.reset(world.chunks().len());
             world.changes.clear();
@@ -1080,7 +1083,7 @@ async fn amain() {
             hand = Hand::default();
             last_held = None;
             slot = $s;
-            (paused, inventory_open, hax.open, settings.open) = (false, false, false, false);
+            (paused, inventory_open, cheats.open, settings.open) = (false, false, false, false);
             mode = Mode::Play;
             touch = touch::State::default();
             autosave = 0.0;
@@ -1119,8 +1122,8 @@ async fn amain() {
         // Everything holds still while a menu is open.
         let editing = game.sign_edit.is_some();
         let chatting = online.as_ref().is_some_and(|o| o.typing.is_some());
-        let frozen = paused || settings.open || hax.open || inventory_open || game.dead || editing || chatting;
-        let dt = if frozen { 0.0 } else { get_frame_time().min(0.05) * hax.time_scale() };
+        let frozen = paused || settings.open || cheats.open || inventory_open || game.dead || editing || chatting;
+        let dt = if frozen { 0.0 } else { get_frame_time().min(0.05) * cheats.time_scale() };
         // A finger brings the touch controls up; the mouse or a key puts them away, on
         // machines that have them.
         touching = match settings.touch {
@@ -1627,6 +1630,7 @@ async fn amain() {
             }
             set_default_camera();
             velvet_backdrop();
+            settings.rules = None;
             match page {
                 Page::Main => {
                     label("jurtgame", sw / 2.0, sh * 0.2, sh * 0.11, sw * 0.9);
@@ -1826,7 +1830,7 @@ async fn amain() {
                     online::Event::Mode(m) => {
                         game.mode = m;
                         if game.survival() {
-                            hax.survival_reset();
+                            cheats.survival_reset();
                         }
                         game.dead = false;
                         toast = (format!("{} MODE", m.name()), 2.5);
@@ -1845,7 +1849,7 @@ async fn amain() {
         }
         if let Some(why) = ended {
             online = None;
-            (paused, inventory_open, hax.open, settings.open) = (false, false, false, false);
+            (paused, inventory_open, cheats.open, settings.open) = (false, false, false, false);
             game.sign_edit = None;
             mode = Mode::Menu;
             page = Page::Multiplayer;
@@ -1952,7 +1956,7 @@ async fn amain() {
             }
         }
         // PC: while a menu is open the cursor is free, and a left click taps the menu like a finger.
-        let menu_open = paused || settings.open || hax.open || inventory_open || game.dead;
+        let menu_open = paused || settings.open || cheats.open || inventory_open || game.dead;
         if PC && !grabbed && menu_open && is_mouse_button_pressed(MouseButton::Left) {
             events.push(Touch { id: u64::MAX, phase: TouchPhase::Started, position: mouse_position().into() });
         }
@@ -1972,6 +1976,7 @@ async fn amain() {
         }
 
         // Fingers that no menu or button at the top takes, for the touch controls.
+        settings.rules = online.is_none().then(|| (game.difficulty, game.keep_inventory));
         let mut fingers = vec![];
         let shift = is_key_down(KeyCode::LeftShift) || is_key_down(KeyCode::RightShift);
         use controls::Action as A;
@@ -2006,21 +2011,21 @@ async fn amain() {
                 continue;
             }
             // Menus over the game click when tapped (item screens click in their own code).
-            if began && (paused || settings.open || hax.open || inventory_open && !game.survival() || ui.pause.contains(p)) {
+            if began && (paused || settings.open || cheats.open || inventory_open && !game.survival() || ui.pause.contains(p)) {
                 sound::emit(sound::Sfx::Click, None);
             }
             // Phones: the CHAT button beside PAUSE opens the chat.
-            if began && touching && !paused && !settings.open && !inventory_open && !hax.open && chat_button(&ui).contains(p) {
+            if began && touching && !paused && !settings.open && !inventory_open && !cheats.open && chat_button(&ui).contains(p) {
                 if let Some(o) = &mut online {
                     o.typing = Some(String::new());
                     break;
                 }
             }
-            if began && touching && !paused && !settings.open && !inventory_open && !hax.open && view_button(&ui).contains(p) {
+            if began && touching && !paused && !settings.open && !inventory_open && !cheats.open && view_button(&ui).contains(p) {
                 settings.camera = (settings.camera + 1) % 3;
                 continue;
             }
-            if began && !paused && !settings.open && !inventory_open && !hax.open && ui.pause.contains(p) {
+            if began && !paused && !settings.open && !inventory_open && !cheats.open && ui.pause.contains(p) {
                 paused = true;
                 touch.release();
                 save_now!();
@@ -2033,9 +2038,9 @@ async fn amain() {
                             0 => paused = false,
                             1 => (paused, inventory_open) = (false, true),
                             2 => {
-                                (paused, hax.open) = (false, true);
-                                if !hax_tabs(game.survival()).contains(&hax.tab) {
-                                    hax.tab = 2;
+                                (paused, cheats.open) = (false, true);
+                                if !cheats_tabs(game.survival(), online.is_some()).contains(&cheats.tab) {
+                                    cheats.tab = 2;
                                 }
                             }
                             3 => (paused, settings.open) = (false, true),
@@ -2062,18 +2067,25 @@ async fn amain() {
                 }
                 continue;
             }
-            if hax.open {
+            if cheats.open {
                 if began {
-                    match hax_tap(&mut hax, p, game.survival()) {
-                        hax::Action::NextTime => settings.skip_time = true,
-                        hax::Action::Platform => {
+                    match cheats_tap(&mut cheats, p, game.survival(), online.is_some()) {
+                        cheats::Action::ToggleMode => {
+                            game.set_mode(if game.survival() { GameMode::Creative } else { GameMode::Survival });
+                            if game.survival() {
+                                cheats.survival_reset();
+                            }
+                            toast = (format!("{} MODE", game.mode.name()), 2.5);
+                        }
+                        cheats::Action::NextTime => settings.skip_time = true,
+                        cheats::Action::Platform => {
                             let block = hotbar[selected].block().unwrap_or(Block::Planks);
                             let (cx, cy, cz) = (pos[0].floor() as i32, pos[1].floor() as i32 - 1, pos[2].floor() as i32);
                             let cells: Vec<[i32; 3]> =
                                 (-3..=3).flat_map(|dx| (-3..=3).map(move |dz| [cx + dx, cy, cz + dz])).collect();
                             fill(&mut world, &mut renderer, &cells, block);
                         }
-                        hax::Action::Tower => {
+                        cheats::Action::Tower => {
                             let block = hotbar[selected].block().unwrap_or(Block::Planks);
                             let (cx, cy, cz) = (pos[0].floor() as i32, pos[1].floor() as i32 - 1, pos[2].floor() as i32);
                             if cy + 12 < H {
@@ -2083,16 +2095,16 @@ async fn amain() {
                                 fall = 0.0;
                             }
                         }
-                        hax::Action::Clear => {
+                        cheats::Action::Clear => {
                             let centre = [pos[0].floor() as i32, pos[1].floor() as i32 + 1, pos[2].floor() as i32];
                             break_cube(&mut world, &mut renderer, centre, 4);
                         }
-                        hax::Action::Rainbow => settings.rainbow = !settings.rainbow,
-                        hax::Action::TpSpawn => {
+                        cheats::Action::Rainbow => settings.rainbow = !settings.rainbow,
+                        cheats::Action::TpSpawn => {
                             pos = spawn_point(&world);
                             fall = 0.0;
                         }
-                        hax::Action::TpSky => {
+                        cheats::Action::TpSky => {
                             pos[1] = (pos[1] + 20.0).min(H as f32 + 50.0);
                             fall = 0.0;
                         }
@@ -2102,7 +2114,12 @@ async fn amain() {
                 continue;
             }
             if settings.open {
-                if began && settings_tap(&mut settings, p) {
+                let closed = began && settings_tap(&mut settings, p);
+                if let Some((difficulty, keep)) = settings.rules {
+                    game.set_difficulty(difficulty);
+                    game.keep_inventory = keep;
+                }
+                if closed {
                     settings.open = false;
                 }
                 continue;
@@ -2131,17 +2148,17 @@ async fn amain() {
 
         // Touch: a joystick, buttons, and the world itself to look, tap and hold.
         let mut wishes = touch::Wishes::default();
-        if touching && !(paused || settings.open || hax.open || inventory_open || game.dead || editing || chatting) {
+        if touching && !(paused || settings.open || cheats.open || inventory_open || game.dead || editing || chatting) {
             let at = touch::layout(screen_width(), screen_height(), hotbar_area(&ui), settings.left_handed);
             let mut slot_rects = ui.slots.to_vec();
             slot_rects.push(ui.more);
-            wishes = touch.frame(&fingers, &at, &slot_rects, screen_height(), get_time(), context.is_some(), hax.fly);
+            wishes = touch.frame(&fingers, &at, &slot_rects, screen_height(), get_time(), context.is_some(), cheats.fly);
             walk = wishes.walk;
             yaw += wishes.look.x * 3.5 * settings.sens;
             pitch -= wishes.look.y * 3.0 * settings.sens;
             jump |= wishes.jump;
             if wishes.double_jump && !game.survival() {
-                hax.fly = !hax.fly;
+                cheats.fly = !cheats.fly;
             }
             match wishes.slot_tapped {
                 // Tapping the slot you already hold, or the button after the last one,
@@ -2225,7 +2242,7 @@ async fn amain() {
             walk = vec2(0.0, 1.0);
             yaw += 0.12 * get_frame_time();
             pitch = -0.55;
-            hax.fly = true;
+            cheats.fly = true;
             // Skim a few blocks over the ground so there is always something in reach.
             let ground = world.height(pos[0] as i32, pos[2] as i32) as f32;
             jump = pos[1] < ground + 3.0;
@@ -2255,8 +2272,8 @@ async fn amain() {
         // Escape always closes an open menu; the pause control (Escape unless rebound)
         // pauses.
         let escape = keys_free && is_key_pressed(KeyCode::Escape);
-        if escape && (inventory_open || hax.open || settings.open) {
-            (inventory_open, hax.open, settings.open) = (false, false, false);
+        if escape && (inventory_open || cheats.open || settings.open) {
+            (inventory_open, cheats.open, settings.open) = (false, false, false);
         } else if escape && paused {
             paused = false;
         } else if pressed(A::Pause) {
@@ -2265,25 +2282,25 @@ async fn amain() {
                 save_now!();
             }
         }
-        if pressed(A::Hax) {
-            hax.open = !hax.open;
+        if pressed(A::Cheats) {
+            cheats.open = !cheats.open;
         }
         // Cheats are creative only.
-        let cheats = !game.survival();
-        if pressed(A::Fly) && cheats {
-            hax.fly = !hax.fly;
+        let creative = !game.survival();
+        if pressed(A::Fly) && creative {
+            cheats.fly = !cheats.fly;
         }
-        if pressed(A::Noclip) && cheats {
-            hax.noclip = !hax.noclip;
+        if pressed(A::Noclip) && creative {
+            cheats.noclip = !cheats.noclip;
         }
         if pressed(A::Rainbow) {
             settings.rainbow = !settings.rainbow;
         }
-        if pressed(A::Scaffold) && cheats {
-            hax.scaffold = !hax.scaffold;
+        if pressed(A::Scaffold) && creative {
+            cheats.scaffold = !cheats.scaffold;
         }
-        if hax.open && !hax_tabs(game.survival()).contains(&hax.tab) {
-            hax.tab = 2;
+        if cheats.open && !cheats_tabs(game.survival(), online.is_some()).contains(&cheats.tab) {
+            cheats.tab = 2;
         }
         // Survival item screens open and close with the inventory flag.
         if game.survival() {
@@ -2306,7 +2323,7 @@ async fn amain() {
             settings.debug = !settings.debug;
         }
         let chatting = online.as_ref().is_some_and(|o| o.typing.is_some());
-        set_grab(&mut grabbed, PC && !touching && mode == Mode::Play && !(paused || settings.open || hax.open || inventory_open || game.dead || game.sign_edit.is_some() || chatting));
+        set_grab(&mut grabbed, PC && !touching && mode == Mode::Play && !(paused || settings.open || cheats.open || inventory_open || game.dead || game.sign_edit.is_some() || chatting));
 
         prof.mark("input");
         // Time of day
@@ -2322,13 +2339,13 @@ async fn amain() {
         // Physics
         let forward = vec2(yaw.cos(), yaw.sin());
         let right = vec2(-forward.y, forward.x);
-        if hax.auto_walk && walk.length() < 0.1 {
+        if cheats.auto_walk && walk.length() < 0.1 {
             walk = vec2(0.0, 1.0);
         }
-        if hax.bunny && on_ground && walk.length() > 0.1 {
+        if cheats.bunny && on_ground && walk.length() > 0.1 {
             jump = true;
         }
-        let speed = 4.5 * hax.speed();
+        let speed = 4.5 * cheats.speed();
         // Boats move first, so the rider sits where the boat is now.
         let steer = if game.riding.is_some() { (forward * walk.y + right * walk.x).clamp_length_max(1.0) } else { Vec2::ZERO };
         if !frozen {
@@ -2347,7 +2364,7 @@ async fn amain() {
             fall = 0.0;
             on_ground = false;
             soft = true;
-        } else if hax.noclip {
+        } else if cheats.noclip {
             // Fly along the look direction, ignoring blocks. Jump rises.
             let dir = vec3(forward.x * pitch.cos(), pitch.sin(), forward.y * pitch.cos()) * walk.y
                 + vec3(right.x, 0.0, right.y) * walk.x
@@ -2368,7 +2385,7 @@ async fn amain() {
                 }
                 pos[1] += 0.25;
             }
-            if hax.fly {
+            if cheats.fly {
                 // Like noclip, but solid: slide along blocks instead of passing through them.
                 let dir = vec3(forward.x * pitch.cos(), pitch.sin(), forward.y * pitch.cos()) * walk.y
                     + vec3(right.x, 0.0, right.y) * walk.x
@@ -2406,7 +2423,7 @@ async fn amain() {
                 }
                 if liquid.is_some() {
                     // Swimming: slow sinking, jump swims up, and climbs out at an edge.
-                    fall = (fall - 10.0 * hax.gravity() * dt).max(-3.0);
+                    fall = (fall - 10.0 * cheats.gravity() * dt).max(-3.0);
                     if jump {
                         fall = if blocked_side { 6.0 } else if deep { 3.0 } else { fall.max(2.0) };
                     }
@@ -2419,10 +2436,10 @@ async fn amain() {
                         fall = (fall - 25.0 * dt).max(-2.5);
                     }
                 } else {
-                    if jump && (on_ground || (hax.air_jump && !was_jump)) {
-                        fall = 8.0 * hax.jump();
+                    if jump && (on_ground || (cheats.air_jump && !was_jump)) {
+                        fall = 8.0 * cheats.jump();
                     }
-                    fall = (fall - 25.0 * hax.gravity() * dt).max(-30.0);
+                    fall = (fall - 25.0 * cheats.gravity() * dt).max(-30.0);
                 }
                 let (was_ground, speed_down) = (on_ground, -fall);
                 let blocked = world.slide(&mut pos, 1, fall * dt);
@@ -2479,7 +2496,7 @@ async fn amain() {
 
         was_jump = jump;
         if !frozen {
-            game.track_fall(pos[1], on_ground, hax.fly || hax.noclip || soft);
+            game.track_fall(pos[1], on_ground, cheats.fly || cheats.noclip || soft);
             prof.mark("physics");
             // Online, the server runs the water, the lava and the crops.
             if online.is_none() {
@@ -2511,10 +2528,10 @@ async fn amain() {
         }
 
         // Scaffold: keep a block under the feet, and one a little way ahead.
-        if hax.scaffold {
+        if cheats.scaffold {
             let ahead = (forward * walk.y + right * walk.x).normalize_or_zero() * 0.5;
             for off in [vec2(0.0, 0.0), ahead] {
-                let cell = hax::scaffold_cell([pos[0] + off.x, pos[1], pos[2] + off.y]);
+                let cell = cheats::scaffold_cell([pos[0] + off.x, pos[1], pos[2] + off.y]);
                 if cell[1] >= 1 && world.get(cell[0], cell[1], cell[2]) == Block::Air {
                     if let Some(b) = hotbar[selected].block() {
                         edit(&mut world, &mut renderer, cell, b, pos);
@@ -2549,7 +2566,7 @@ async fn amain() {
             }
             None => look,
         };
-        let reach = if game.survival() { gameplay::REACH } else { hax.reach() };
+        let reach = if game.survival() { gameplay::REACH } else { cheats.reach() };
         let hit = world.raycast(eye.to_array(), look.to_array(), reach);
         let bridge_cell = if hit.is_none() && settings.bridge != Bridge::Off {
             let facing = [forward.x, forward.y];
@@ -2657,7 +2674,7 @@ async fn amain() {
             }
         }
         let brk_now = brk || (brk_down && brk_cd <= 0.0);
-        let place_now = place || (hax.auto_place && place_down && place_cd <= 0.0);
+        let place_now = place || (cheats.auto_place && place_down && place_cd <= 0.0);
         if let (true, Some((i, _))) = (brk && !frozen, boat_hit) {
             hand.swing(Swing::Break);
             game.hit_boat(i);
@@ -2708,13 +2725,13 @@ async fn amain() {
             if let Some(h) = &hit {
                 let target = world.get(h.block[0], h.block[1], h.block[2]);
                 if target != Block::Bedrock {
-                    let radius = hax.big_break().max(item.tool().map_or(0, |t| t.radius()));
+                    let radius = cheats.big_break().max(item.tool().map_or(0, |t| t.radius()));
                     if radius == 0 {
                         game.break_block(&mut world, &mut renderer, h.block, None, pos);
                     } else {
                         break_cube(&mut world, &mut renderer, h.block, radius);
                     }
-                    brk_cd = items::break_interval(item, target) * hax.break_wait();
+                    brk_cd = items::break_interval(item, target) * cheats.break_wait();
                 }
             }
         } else if place_now {
@@ -2732,7 +2749,7 @@ async fn amain() {
             hand.swap();
         }
         // Creatures, furnaces and crops.
-        let furnace_dt = if paused || settings.open || hax.open || game.dead { 0.0 } else { get_frame_time().min(0.05) };
+        let furnace_dt = if paused || settings.open || cheats.open || game.dead { 0.0 } else { get_frame_time().min(0.05) };
         game.update(&world, pos, dt, furnace_dt, sky.sun.y < -0.05, sky.sun.y > 0.15, &|c| renderer.light_at(c[0], c[1], c[2]));
         if let Some(o) = &mut online {
             let state = net::State {
@@ -2754,7 +2771,7 @@ async fn amain() {
             inventory_open = false;
         }
         hand.update(dt, walk.length() > 0.1);
-        spin = (spin + hax.spin() * dt).rem_euclid(std::f32::consts::TAU);
+        spin = (spin + cheats.spin() * dt).rem_euclid(std::f32::consts::TAU);
 
         // World: every chunk within the view distance, nearest first. Chunks are not skipped
         // for being behind the camera: looking down from high up, those are still on screen.
@@ -2793,7 +2810,7 @@ async fn amain() {
         // The camera inside water or lava sees only a little way through it.
         let under = world.get(eye.x.floor() as i32, eye.y.floor() as i32, eye.z.floor() as i32).liquid().map(|l| l.0);
         let scene = Scene {
-            light: if hax.fullbright { [1.0, 1.0, 1.0, 1.0] } else { sky.light },
+            light: if cheats.fullbright { [1.0, 1.0, 1.0, 1.0] } else { sky.light },
             outline: match (&hit, bridge_cell) {
                 _ if outside && settings.camera == 2 => None,
                 (Some(h), _) => Some((h.block, false)),
@@ -2810,13 +2827,13 @@ async fn amain() {
             held: held.filter(|_| !inventory_open && !game.dead && !outside).map(|it| {
                 let proj = Mat4::perspective_rh_gl(70f32.to_radians(), screen.x / screen.y.max(1.0), 0.05, 20.0);
                 let tool = it.tool().is_some() || matches!(it, Item::Thing(items::Thing::Tool(..) | items::Thing::Bow));
-                let style = hand::Style { spin, tool, size: hax.item_size(), side: hax.side() };
+                let style = hand::Style { spin, tool, size: cheats.item_size(), side: cheats.side() };
                 (proj * hand.pose(&style), it.mesh_index())
             }),
             arm: (held.is_none() && !inventory_open && !game.dead && !outside).then(|| {
                 let s = my_skin.as_ref().unwrap_or(&plain_skin.1).clone();
                 let proj = Mat4::perspective_rh_gl(70f32.to_radians(), screen.x / screen.y.max(1.0), 0.05, 20.0);
-                (proj * hand.arm_pose(hax.side()), s)
+                (proj * hand.arm_pose(cheats.side()), s)
             }),
             props: {
                 let mut props = game.mobs.props(eye, settings.view, (get_time() % 3600.0) as f32);
@@ -2844,7 +2861,7 @@ async fn amain() {
                 [s as f32 / 15.0, b as f32 / 15.0]
             },
             under: under.map(|l| if l == world::Liquid::Water { [0.08, 0.2, 0.45] } else { [0.85, 0.3, 0.03] }),
-            fullbright: hax.fullbright,
+            fullbright: cheats.fullbright,
         };
         let post_pass = if post { renderer.post_pass((size.x as u32, size.y as u32)) } else { None };
         let pass = post_pass.or(target.as_ref().map(|t| t.render_pass.raw_miniquad_id()));
@@ -2872,13 +2889,13 @@ async fn amain() {
             draw_line(mx, my - 10.0, mx, my + 10.0, 2.0, WHITE);
         }
         // The touch controls.
-        if touching && !(inventory_open || game.dead || paused || settings.open || hax.open) {
+        if touching && !(inventory_open || game.dead || paused || settings.open || cheats.open) {
             let at = touch::layout(screen.x, screen.y, hotbar_area(&ui), settings.left_handed);
             let (centre, knob) = touch.stick(&at);
             draw_circle(centre.x, centre.y, at.radius, Color::new(0.0, 0.0, 0.0, 0.3));
             draw_circle_lines(centre.x, centre.y, at.radius, 2.0, Color::new(1.0, 1.0, 1.0, 0.5));
             draw_circle(knob.x, knob.y, at.radius * 0.45, Color::new(1.0, 1.0, 1.0, 0.55));
-            let (up, down) = if hax.fly { (Icon::FlyUp, Icon::FlyDown) } else { (Icon::Jump, Icon::Sneak) };
+            let (up, down) = if cheats.fly { (Icon::FlyUp, Icon::FlyDown) } else { (Icon::Jump, Icon::Sneak) };
             touch_button(at.jump, up, wishes.jump);
             touch_button(at.sneak, down, wishes.sneak);
             if let Some(c) = context {
@@ -3006,10 +3023,10 @@ async fn amain() {
                 format!("SCREEN {}x{}  DRAWN {}x{}", screen.x, screen.y, size.x, size.y),
                 format!("VIEW {}  FOG {}  CAP {cap}  VSYNC {}", settings.view as i32, settings.fog, settings.vsync),
                 format!("HAND SWINGING {}", hand.is_swinging()),
-                format!("SPEED {}X  GRAVITY {}%  JUMP {}X  FLY {}  NOCLIP {}", hax.speed(), (hax.gravity() * 100.0).round(), hax.jump(), hax.fly, hax.noclip),
-                format!("SCAFFOLD {}  REACH {}  BIG BREAK {}  FULLBRIGHT {}", hax.scaffold, hax.reach(), hax.big_break(), hax.fullbright),
-                format!("BUNNY {}  AUTO PLACE {}  SPIN {}  FOV {}  RAINBOW {}", hax.bunny, hax.auto_place, hax.spin(), settings.fov, settings.rainbow),
-                format!("AIR JUMP {}  AUTO WALK {}  GAME SPEED {}X", hax.air_jump, hax.auto_walk, hax.time_scale()),
+                format!("SPEED {}X  GRAVITY {}%  JUMP {}X  FLY {}  NOCLIP {}", cheats.speed(), (cheats.gravity() * 100.0).round(), cheats.jump(), cheats.fly, cheats.noclip),
+                format!("SCAFFOLD {}  REACH {}  BIG BREAK {}  FULLBRIGHT {}", cheats.scaffold, cheats.reach(), cheats.big_break(), cheats.fullbright),
+                format!("BUNNY {}  AUTO PLACE {}  SPIN {}  FOV {}  RAINBOW {}", cheats.bunny, cheats.auto_place, cheats.spin(), settings.fov, settings.rainbow),
+                format!("AIR JUMP {}  AUTO WALK {}  GAME SPEED {}X", cheats.air_jump, cheats.auto_walk, cheats.time_scale()),
                 format!("TOUCHES {}", touches().len()),
             ];
             let line = screen.y * 0.036;
@@ -3032,12 +3049,12 @@ async fn amain() {
         draw_text(&fps_text, size, size * 1.5, size, WHITE);
         let after = size + measure_text(&fps_text, None, size as u16, 1.0).width + size * 0.8;
         draw_text(&sky::clock(settings.time), after, size * 1.5, size, WHITE);
-        if hax.cps {
+        if cheats.cps {
             let text = format!("CPS: {} | {}", clicks[0].len(), clicks[1].len());
             draw_text(&text, size, size * 2.7, size * 0.8, WHITE);
         }
-        if hax.keys {
-            draw_keys(held_keys, vec2(size, size * (if hax.cps { 3.3 } else { 2.4 })), screen_height() * 0.06);
+        if cheats.keys {
+            draw_keys(held_keys, vec2(size, size * (if cheats.cps { 3.3 } else { 2.4 })), screen_height() * 0.06);
         }
         if touching && !inventory_open && !paused {
             icon_button(ui.pause, Icon::Pause);
@@ -3055,26 +3072,26 @@ async fn amain() {
                 ["CHAT", "LEAVE SERVER"]
             });
             let [save_name, quit_name] = online_names.unwrap_or(["SAVE GAME", "SAVE AND QUIT TO MENU"]);
-            let names = ["RESUME", if game.survival() { "INVENTORY" } else { "BLOCKS" }, "HAX", "SETTINGS", save_name, quit_name];
+            let names = ["RESUME", if game.survival() { "INVENTORY" } else { "BLOCKS" }, "CHEATS", "SETTINGS", save_name, quit_name];
             for (r, name) in menu_rows(6, 0.2).iter().zip(names) {
                 velvet_button(*r, name);
             }
         }
-        if hax.open {
+        if cheats.open {
             draw_rectangle(0.0, 0.0, screen.x, screen.y, Color::new(0.0, 0.0, 0.0, 0.6));
-            draw_hax(&hax, settings.rainbow, game.survival());
+            draw_cheats(&cheats, settings.rainbow, game.survival(), online.is_some());
         }
         if settings.open {
             draw_rectangle(0.0, 0.0, screen.x, screen.y, Color::new(0.0, 0.0, 0.0, 0.6));
             draw_settings(&settings);
         }
         if game.dead {
-            gameplay::draw_death();
+            gameplay::draw_death(game.keep_inventory);
         }
         game.draw_sign_editor(get_time());
         if let Some(o) = &online {
             o.draw_chat(screen);
-            if touching && !(paused || inventory_open || game.dead || settings.open || hax.open) {
+            if touching && !(paused || inventory_open || game.dead || settings.open || cheats.open) {
                 icon_button(chat_button(&ui), Icon::Chat);
             }
         }

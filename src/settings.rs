@@ -3,6 +3,7 @@
 use crate::controls::{Action, Binds, ACTIONS};
 use crate::fx::Effects;
 use crate::sky;
+use crate::survival::Difficulty;
 use crate::world::{WorldSize, WorldType};
 
 #[derive(Clone, Copy, PartialEq)]
@@ -78,6 +79,9 @@ const BINDS_PER_PAGE: usize = 7;
 
 #[derive(Clone)]
 pub struct Settings {
+    /// The difficulty and keep-inventory of the single-player world being played, shown
+    /// in the GAME tab; `None` in menus and online. Saved with the world, not here.
+    pub rules: Option<(Difficulty, bool)>,
     pub touch: TouchMode,
     /// Touch controls with the joystick on the right and the buttons on the left.
     pub left_handed: bool,
@@ -139,6 +143,7 @@ impl Default for Settings {
             view: 56.0,
             scale: 0.75,
             camera: 0,
+            rules: None,
             touch: TouchMode::Auto,
             left_handed: false,
             fog: true,
@@ -193,14 +198,19 @@ impl Settings {
                     DayLength::Paused => "PAUSED",
                 };
                 let look = if cfg!(target_os = "android") { "LOOK" } else { "MOUSE" };
-                vec![
+                let mut rows = vec![
                     format!("BRIDGING: {bridge}"),
                     format!("DAY LENGTH: {day}"),
                     format!("TIME {} - TAP TO SKIP", sky::clock(self.time)),
                     format!("{look} SENSITIVITY: {}%", (self.sens * 100.0).round() as i32),
                     if self.volume <= 0.0 { "SOUND: OFF".into() } else { format!("SOUND: {}%", (self.volume * 100.0).round() as i32) },
-                    "BACK".into(),
-                ]
+                ];
+                if let Some((difficulty, keep)) = self.rules {
+                    rows.push(format!("DIFFICULTY: {}", difficulty.name()));
+                    rows.push(format!("KEEP INVENTORY: {}", on(keep)));
+                }
+                rows.push("BACK".into());
+                rows
             }
             1 => vec![
                 format!("FOV: {}", self.fov as i32),
@@ -305,7 +315,9 @@ impl Settings {
             }
             (0, 2) => self.skip_time = true,
             (0, 3) => self.sens = next_step(&SENS_STEPS, self.sens),
-            (0, _) => self.volume = next_step(&VOLUME_STEPS, self.volume),
+            (0, 4) => self.volume = next_step(&VOLUME_STEPS, self.volume),
+            (0, 5) => self.rules = self.rules.map(|(d, keep)| (d.next(), keep)),
+            (0, _) => self.rules = self.rules.map(|(d, keep)| (d, !keep)),
             (1, 0) => self.fov = next_step(&FOV_STEPS, self.fov),
             (1, 1) => self.view = next_step(&VIEWS, self.view),
             (1, 2) => self.fog = !self.fog,

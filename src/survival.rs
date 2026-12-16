@@ -32,6 +32,43 @@ impl GameMode {
     }
 }
 
+/// How hard monsters hit, and whether there are any.
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
+pub enum Difficulty {
+    /// No monsters, and health comes back by itself.
+    Peaceful,
+    Easy,
+    #[default]
+    Normal,
+    Hard,
+}
+
+impl Difficulty {
+    pub const ALL: [Difficulty; 4] = [Difficulty::Peaceful, Difficulty::Easy, Difficulty::Normal, Difficulty::Hard];
+
+    pub fn name(self) -> &'static str {
+        ["PEACEFUL", "EASY", "NORMAL", "HARD"][self as usize]
+    }
+    pub fn id(self) -> u8 {
+        self as u8
+    }
+    pub fn from_id(id: u8) -> Option<Difficulty> {
+        Difficulty::ALL.get(id as usize).copied()
+    }
+    /// For the server: a whole name, or its first letter.
+    #[allow(dead_code)]
+    pub fn parse(v: &str) -> Option<Difficulty> {
+        Difficulty::ALL.into_iter().find(|d| d.name().eq_ignore_ascii_case(v) || v.len() == 1 && d.name().starts_with(&v.to_ascii_uppercase()))
+    }
+    pub fn next(self) -> Difficulty {
+        Difficulty::ALL[(self as usize + 1) % 4]
+    }
+    /// Multiplies the damage monsters deal.
+    pub fn damage(self) -> f32 {
+        [0.0, 0.5, 1.0, 1.5][self as usize]
+    }
+}
+
 /// Some number of one item. Tools and armour also carry how worn they are.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub struct Stack {
@@ -656,6 +693,9 @@ pub struct SurvivalSave {
     pub signs: Vec<([i32; 3], [String; 4])>,
     /// Boats: position and facing.
     pub boats: Vec<([f32; 3], f32)>,
+    pub difficulty: Difficulty,
+    /// Dying leaves the inventory as it is.
+    pub keep_inventory: bool,
 }
 
 /// Longest line on a sign.
@@ -674,6 +714,8 @@ impl SurvivalSave {
             animals: vec![],
             signs: vec![],
             boats: vec![],
+            difficulty: Difficulty::Normal,
+            keep_inventory: false,
         }
     }
 
@@ -735,6 +777,11 @@ impl SurvivalSave {
                 f(&mut o, *v);
             }
         }
+        // Only written when changed, so that other worlds still open in older versions.
+        if (self.difficulty, self.keep_inventory) != (Difficulty::Normal, false) {
+            o.push(self.difficulty.id());
+            o.push(self.keep_inventory as u8);
+        }
         o
     }
 
@@ -786,10 +833,15 @@ impl SurvivalSave {
                 boats.push((pos, r.f32()?));
             }
         }
+        let (mut difficulty, mut keep_inventory) = (Difficulty::Normal, false);
+        if r.at < bytes.len() {
+            difficulty = Difficulty::from_id(r.u8()?).ok_or("unknown difficulty")?;
+            keep_inventory = r.u8()? != 0;
+        }
         if r.at != bytes.len() {
             return Err("extra survival data".into());
         }
-        Ok(SurvivalSave { mode, health, spawn, inv, chests, furnaces, crops, animals, signs, boats })
+        Ok(SurvivalSave { mode, health, spawn, inv, chests, furnaces, crops, animals, signs, boats, difficulty, keep_inventory })
     }
 }
 
