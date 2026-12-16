@@ -23,6 +23,25 @@ impl FpsLimit {
 const SENS_STEPS: [f32; 8] = [0.25, 0.5, 0.75, 1.0, 1.25, 1.5, 2.0, 3.0];
 const VOLUME_STEPS: [f32; 5] = [0.0, 0.25, 0.5, 0.75, 1.0];
 
+/// When the on-screen touch controls show.
+#[derive(Clone, Copy, PartialEq)]
+pub enum TouchMode {
+    /// Once the screen is touched, until the mouse or a key is used; always on phones.
+    Auto,
+    On,
+    Off,
+}
+
+impl TouchMode {
+    fn name(self) -> &'static str {
+        match self {
+            TouchMode::Auto => "AUTO",
+            TouchMode::On => "ON",
+            TouchMode::Off => "OFF",
+        }
+    }
+}
+
 /// Placing blocks when you are not pointing at one.
 #[derive(Clone, Copy, PartialEq)]
 pub enum Bridge {
@@ -51,7 +70,7 @@ impl DayLength {
 /// Field of view steps in degrees.
 const FOV_STEPS: [f32; 7] = [50.0, 60.0, 70.0, 80.0, 90.0, 100.0, 110.0];
 
-pub const TABS: [&str; 6] = ["GAME", "GRAPHICS", "DISPLAY", "CONTROLS", "DEBUG", "EXPERIMENTAL"];
+pub const TABS: [&str; 7] = ["GAME", "GRAPHICS", "DISPLAY", "CONTROLS", "DEBUG", "EXPERIMENTAL", "TOUCH"];
 /// Index of the CONTROLS tab.
 pub const CONTROLS_TAB: usize = 3;
 /// Bindings shown on one page of the CONTROLS tab.
@@ -59,6 +78,9 @@ const BINDS_PER_PAGE: usize = 7;
 
 #[derive(Clone)]
 pub struct Settings {
+    pub touch: TouchMode,
+    /// Touch controls with the joystick on the right and the buttons on the left.
+    pub left_handed: bool,
     /// Where the camera is: 0 the player's eyes, 1 behind them, 2 facing them. Not saved.
     pub camera: u8,
     pub open: bool,
@@ -117,6 +139,8 @@ impl Default for Settings {
             view: 56.0,
             scale: 0.75,
             camera: 0,
+            touch: TouchMode::Auto,
+            left_handed: false,
             fog: true,
             rainbow: false,
             bridge: Bridge::On,
@@ -230,6 +254,11 @@ impl Settings {
                     "BACK".into(),
                 ]
             }
+            6 => vec![
+                format!("TOUCH CONTROLS: {}", self.touch.name()),
+                format!("LEFT-HANDED: {}", on(self.left_handed)),
+                "BACK".into(),
+            ],
             _ => vec![
                 format!("DEBUG INFO: {}", on(self.debug)),
                 format!("FRAME GRAPH: {}", on(self.graph)),
@@ -299,6 +328,15 @@ impl Settings {
             (5, 5) => self.fx.rays = !self.fx.rays,
             (5, 6) => self.fx.bloom = !self.fx.bloom,
             (5, _) => self.fx.grade = !self.fx.grade,
+            (6, 0) => {
+                // Phones have nothing else to play with, so they cannot be left without.
+                self.touch = match self.touch {
+                    TouchMode::Auto => TouchMode::On,
+                    TouchMode::On if !cfg!(target_os = "android") => TouchMode::Off,
+                    _ => TouchMode::Auto,
+                }
+            }
+            (6, _) => self.left_handed = !self.left_handed,
             (_, 0) => self.debug = !self.debug,
             _ => self.graph = !self.graph,
         }
@@ -334,6 +372,8 @@ impl Settings {
             format!("resolution={}", self.scale),
             format!("fog={}", b(self.fog)),
             format!("rainbow={}", b(self.rainbow)),
+            format!("touch={}", self.touch.name().to_ascii_lowercase()),
+            format!("lefthanded={}", b(self.left_handed)),
             format!("bridging={bridge}"),
             format!("day={day}"),
             format!("debug={}", b(self.debug)),
@@ -391,6 +431,14 @@ impl Settings {
                 "resolution" => s.scale = pick(&SCALES, v, s.scale),
                 "fog" => s.fog = flag.unwrap_or(s.fog),
                 "rainbow" => s.rainbow = flag.unwrap_or(s.rainbow),
+                "touch" => {
+                    s.touch = match v {
+                        "on" => TouchMode::On,
+                        "off" => TouchMode::Off,
+                        _ => TouchMode::Auto,
+                    }
+                }
+                "lefthanded" => s.left_handed = flag.unwrap_or(s.left_handed),
                 "bridging" => {
                     s.bridge = match v {
                         "off" => Bridge::Off,

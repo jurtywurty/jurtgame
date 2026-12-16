@@ -64,12 +64,20 @@ Every release on the [Releases page](https://github.com/jurtywurty/jurtgame/rele
 - Android: needs Android 8 or newer. Most phones are ARM64; pick ARM32 only for old phones. Allow installing from unknown sources when asked.
 - Browser: no download, play at https://jurtbox.com/play/.
 
-## Controls (landscape)
-Left side: drag to walk. Right side: drag to look. Buttons: jump, break, place. Bottom bar: pick a block.
-BLOCKS (top left): open the inventory. Tap a hotbar slot, then tap a block to put it in that slot.
-Survival: BREAK hits creatures and mines (hold it), USE eats, places, tills, sows, shoots the bow, puts armour on and opens crafting tables, furnaces and chests. In item screens tap a stack to pick it up and tap a slot to put it down; tap outside the panel to throw it away.
+## Touch controls
 
-SETTINGS (top right): GAME (bridging, day length, mouse/look sensitivity), GRAPHICS (FOV, view distance, fog, rainbow UI), DISPLAY (FPS limit, vsync, resolution), CONTROLS (key and mouse bindings), DEBUG, EXPERIMENTAL (shader effects, see below).
+For phones, phone browsers and touchscreens on Linux and Windows. They appear when you touch the screen and go away when you use the mouse or a key (on Android they are always there). SETTINGS > TOUCH can keep them on or off, and **LEFT-HANDED** puts the joystick on the right and the buttons on the left. With them switched ON, the mouse also works them, for touchscreens that only act as a mouse.
+
+- **Joystick:** walk. **Drag anywhere else:** look.
+- **Tap** something in the world to use it or place a block there; tap a creature to hit it, or a boat to get in. **Hold** to break or mine what is under your finger.
+- **JUMP** and **SNEAK** (stays on until tapped again). In creative, tap JUMP twice to fly; the buttons become UP and DOWN.
+- The **third button** changes with what is in front of the crosshair and in your hand: ATTACK, DOOR, USE, PLACE, EAT, SHOOT, BOARD or GET OUT.
+- **Hotbar:** tap to pick a slot; tap the one you hold, or `...`, for the inventory; in survival, hold a slot to throw one of its items.
+- **Top right:** PAUSE, VIEW (camera) and, online, CHAT.
+
+In the inventory: in creative, tap a hotbar slot and then a block to put in it. In survival, tap a stack to pick it up and tap again to put it down.
+
+SETTINGS (top right): GAME (bridging, day length, mouse/look sensitivity), GRAPHICS (FOV, view distance, fog, rainbow UI), DISPLAY (FPS limit, vsync, resolution), CONTROLS (key and mouse bindings), DEBUG, EXPERIMENTAL (shader effects, see below), TOUCH (touch controls, left-handed).
 
 CONTROLS: tap an action, then press any key or mouse button (left, right or middle click) to bind it; Escape cancels. A key or button can only do one thing, so binding it moves it off the action that had it. MORE pages through the 33 actions, RESET ALL goes back to the defaults. Bindings are saved with the other settings. Mouse buttons only count while the cursor is locked in the game; touch controls on phones are not affected. With vsync off and the FPS limit on UNLIMITED the frame rate is not capped at all. Settings are saved and come back the next time you start the game.
 

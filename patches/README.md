@@ -20,6 +20,10 @@ the fallback to X11 safe: if EGL cannot start on Wayland, miniquad now falls bac
 panicking, and both backends replace the display slot instead of panicking when Wayland
 already filled it. `JURTGAME_X11=1` forces the X11 window.
 
+A third change adds touchscreens, which only Android, Wayland and the browser had:
+XInput 2.2 touch events in `linux_x11.rs` and `linux_x11/xi_input.rs`, and `WM_TOUCH` in
+`windows.rs` (which also drops the mouse messages Windows makes up from a touch).
+
 Cargo uses it through `[patch.crates-io]` in `Cargo.toml`. Remove both once a miniquad
 release includes the fix.
 

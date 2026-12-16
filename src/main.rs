@@ -26,6 +26,7 @@ mod skin;
 mod sky;
 mod survival;
 mod textures;
+mod touch;
 mod world;
 // The server program's own parts, here so their tests run with the game's.
 #[cfg(test)]
@@ -50,7 +51,8 @@ use rainbow::{draw_line, draw_rectangle, draw_rectangle_lines, draw_text};
 use settings::{Bridge, FpsLimit, Settings};
 use world::{Block, World, WorldType, CHUNK, EYE, H};
 
-/// PC builds use mouse and keyboard; Android keeps the touch controls.
+/// Desktop and browser builds, which have a mouse and keyboard to listen to. Whether the
+/// touch controls show is another matter, see `settings::TouchMode`.
 const PC: bool = !cfg!(target_os = "android");
 /// Phones and browsers close the game their own way.
 const HAS_QUIT: bool = !cfg!(any(target_os = "android", target_arch = "wasm32"));
@@ -60,27 +62,67 @@ const INV_COLS: usize = 12;
 
 
 struct Buttons {
-    jump: Rect,
-    brk: Rect,
-    place: Rect,
     slots: [Rect; 6],
+    /// With touch controls, the button after the hotbar that opens the inventory.
+    more: Rect,
     pause: Rect,
 }
 
-fn layout() -> Buttons {
+fn layout(touching: bool) -> Buttons {
     let (sw, sh) = (screen_width(), screen_height());
-    let s = sh * 0.17;
-    // Shrink on squarer screens so the bar never runs under the buttons. On screens narrower
-    // than that it may overlap them instead, but never gets a zero or negative size.
-    let slot = (sh * 0.11).min(((sw - s * 5.0) / 6.0).max(sw * 0.9 / 6.0)).max(1.0);
-    let left = (sw - slot * 6.0) / 2.0;
+    let cells = if touching { 7.0 } else { 6.0 };
+    // Shrink on squarer screens so the bar leaves room beside it. On screens too narrow for
+    // that the touch controls move above it, and it never gets a zero or negative size.
+    let slot = (sh * 0.11).min(((sw - sh * 0.95) / cells).max(sw * 0.9 / cells)).max(1.0);
+    let left = (sw - slot * cells) / 2.0;
     Buttons {
-        jump: Rect::new(sw - s * 1.3, sh - s * 1.3, s, s),
-        brk: Rect::new(sw - s * 2.5, sh - s * 1.3, s, s),
-        place: Rect::new(sw - s * 1.3, sh - s * 2.5, s, s),
         slots: std::array::from_fn(|i| Rect::new(left + i as f32 * slot, sh - slot - 8.0, slot, slot)),
+        more: if touching { Rect::new(left + 6.0 * slot, sh - slot - 8.0, slot, slot) } else { Rect::default() },
         pause: Rect::new(sw - sh * 0.34, sh * 0.03, sh * 0.3, sh * 0.1),
     }
+}
+
+/// The hotbar as a whole, which the touch controls keep clear of.
+fn hotbar_area(ui: &Buttons) -> Rect {
+    ui.slots[0].combine_with(if ui.more.w > 0.0 { ui.more } else { ui.slots[5] })
+}
+
+/// The touch controls' camera button, left of CHAT's place.
+fn view_button(ui: &Buttons) -> Rect {
+    let chat = chat_button(ui);
+    Rect::new(chat.x - ui.pause.w * 0.75, chat.y, chat.w, chat.h)
+}
+
+/// Where the camera is and which way it faces: the player's eyes, or (1) behind them or
+/// (2) facing them, pulled in from walls.
+fn camera_at(world: &World, head: Vec3, facing: Vec3, camera: u8) -> (Vec3, Vec3) {
+    if camera == 0 {
+        return (head, facing);
+    }
+    let away = if camera == 1 { -facing } else { facing };
+    let mut far = 0.0f32;
+    while far < 4.0 {
+        let p = head + away * (far + 0.3);
+        if world.solid(p.x.floor() as i32, p.y.floor() as i32, p.z.floor() as i32) {
+            break;
+        }
+        far += 0.1;
+    }
+    (head + away * far, -away)
+}
+
+/// The direction from the camera through a point of the screen.
+fn ray_through(p: Vec2, mvp: Mat4, eye: Vec3, screen: Vec2) -> Vec3 {
+    let at = mvp.inverse().project_point3(vec3(p.x / screen.x * 2.0 - 1.0, 1.0 - p.y / screen.y * 2.0, 0.5));
+    (at - eye).normalize_or_zero()
+}
+
+/// A round touch button.
+fn touch_button(r: Rect, text: &str, lit: bool) {
+    let c = r.center();
+    draw_circle(c.x, c.y, r.w / 2.0, if lit { Color::new(1.0, 0.45, 0.8, 0.55) } else { Color::new(0.0, 0.0, 0.0, 0.35) });
+    draw_circle_lines(c.x, c.y, r.w / 2.0, 2.0, Color::new(1.0, 1.0, 1.0, 0.5));
+    label(text, c.x, c.y + r.h * 0.07, r.h * 0.21, r.w * 0.82);
 }
 
 /// The CHAT button of online games on phones, left of PAUSE.
@@ -130,12 +172,6 @@ fn set_grab(grabbed: &mut bool, want: bool) {
         set_cursor_grab(want);
         show_mouse(!want);
     }
-}
-
-#[derive(Default)]
-struct Controls {
-    stick: Option<(u64, Vec2)>,
-    look: Option<(u64, Vec2)>,
 }
 
 fn button(r: Rect, label: &str) {
@@ -891,7 +927,10 @@ async fn amain() {
     let icons = Texture2D::from_rgba8(textures::ATLAS_W as u16, textures::ATLAS_H as u16, &textures::atlas());
     icons.set_filter(FilterMode::Nearest);
     let mut inventory_open = false;
-    let mut touch = Controls::default();
+    let mut touch = touch::State::default();
+    // Whether the touch controls are showing, and what their changing button does.
+    let mut touching = cfg!(target_os = "android");
+    let mut context: Option<touch::Context> = None;
     // Times of recent break and place clicks, for the CPS counter.
     let mut clicks: [std::collections::VecDeque<f64>; 2] = Default::default();
     // PC mouse: whether the cursor is locked, and where it was last frame.
@@ -1008,7 +1047,7 @@ async fn amain() {
             slot = $s;
             (paused, inventory_open, hax.open, settings.open) = (false, false, false, false);
             mode = Mode::Play;
-            touch = Controls::default();
+            touch = touch::State::default();
             autosave = 0.0;
         }};
     }
@@ -1047,7 +1086,22 @@ async fn amain() {
         let chatting = online.as_ref().is_some_and(|o| o.typing.is_some());
         let frozen = paused || settings.open || hax.open || inventory_open || game.dead || editing || chatting;
         let dt = if frozen { 0.0 } else { get_frame_time().min(0.05) * hax.time_scale() };
-        let ui = layout();
+        // A finger brings the touch controls up; the mouse or a key puts them away, on
+        // machines that have them.
+        touching = match settings.touch {
+            settings::TouchMode::On => true,
+            settings::TouchMode::Off if PC => false,
+            _ => {
+                if !touches().is_empty() {
+                    true
+                } else if PC && (get_last_key_pressed().is_some() || is_mouse_button_pressed(MouseButton::Left) || is_mouse_button_pressed(MouseButton::Right)) {
+                    false
+                } else {
+                    touching
+                }
+            }
+        };
+        let ui = layout(touching);
         // The name online if there is a server, so the others see the same shirt.
         let name = online.as_ref().map_or(&settings.player_name, |o| &o.name);
         if plain_skin.0 != *name {
@@ -1839,11 +1893,27 @@ async fn amain() {
             }
         }
         // PC: while a menu is open the cursor is free, and a left click taps the menu like a finger.
-        if PC && !grabbed && (paused || settings.open || hax.open || inventory_open || game.dead) && is_mouse_button_pressed(MouseButton::Left) {
+        let menu_open = paused || settings.open || hax.open || inventory_open || game.dead;
+        if PC && !grabbed && menu_open && is_mouse_button_pressed(MouseButton::Left) {
             events.push(Touch { id: u64::MAX, phase: TouchPhase::Started, position: mouse_position().into() });
         }
+        // With the touch controls switched on, the mouse works them as one finger, for
+        // touchscreens that only pretend to be a mouse.
+        if PC && !menu_open && settings.touch == settings::TouchMode::On && touches().is_empty() && !swallow && !editing && !chatting {
+            let phase = if is_mouse_button_pressed(MouseButton::Left) {
+                Some(TouchPhase::Started)
+            } else if is_mouse_button_released(MouseButton::Left) {
+                Some(TouchPhase::Ended)
+            } else {
+                is_mouse_button_down(MouseButton::Left).then_some(TouchPhase::Moved)
+            };
+            if let Some(phase) = phase {
+                events.push(Touch { id: u64::MAX - 1, phase, position: mouse_position().into() });
+            }
+        }
 
-        // Touch: left half is a floating joystick, the rest of the right half looks around.
+        // Fingers that no menu or button at the top takes, for the touch controls.
+        let mut fingers = vec![];
         let shift = is_key_down(KeyCode::LeftShift) || is_key_down(KeyCode::RightShift);
         use controls::Action as A;
         let look_now = vec3(yaw.cos() * pitch.cos(), pitch.sin(), yaw.sin() * pitch.cos());
@@ -1881,15 +1951,19 @@ async fn amain() {
                 sound::emit(sound::Sfx::Click, None);
             }
             // Phones: the CHAT button beside PAUSE opens the chat.
-            if began && !PC && !paused && !settings.open && !inventory_open && !hax.open && chat_button(&ui).contains(p) {
+            if began && touching && !paused && !settings.open && !inventory_open && !hax.open && chat_button(&ui).contains(p) {
                 if let Some(o) = &mut online {
                     o.typing = Some(String::new());
                     break;
                 }
             }
+            if began && touching && !paused && !settings.open && !inventory_open && !hax.open && view_button(&ui).contains(p) {
+                settings.camera = (settings.camera + 1) % 3;
+                continue;
+            }
             if began && !paused && !settings.open && !inventory_open && !hax.open && ui.pause.contains(p) {
                 paused = true;
-                touch = Controls::default();
+                touch.release();
                 save_now!();
                 break;
             }
@@ -1993,47 +2067,39 @@ async fn amain() {
                 }
                 continue;
             }
-            if began {
-                if ui.brk.contains(p) {
-                    brk = true;
-                } else if ui.place.contains(p) {
-                    place = true;
-                } else if let Some(i) = ui.slots.iter().position(|r| r.contains(p)) {
-                    // Tapping the slot you already hold opens the block list.
-                    if selected == i {
-                        inventory_open = true;
-                        touch = Controls::default();
-                    } else {
-                        selected = i;
-                    }
-                } else if ui.jump.contains(p) {
-                } else if p.x < screen_width() / 2.0 {
-                    touch.stick = Some((t.id, p));
-                } else {
-                    touch.look = Some((t.id, p));
-                }
+            fingers.push(t);
+        }
+
+        // Touch: a joystick, buttons, and the world itself to look, tap and hold.
+        let mut wishes = touch::Wishes::default();
+        if touching && !(paused || settings.open || hax.open || inventory_open || game.dead || editing || chatting) {
+            let at = touch::layout(screen_width(), screen_height(), hotbar_area(&ui), settings.left_handed);
+            let mut slot_rects = ui.slots.to_vec();
+            slot_rects.push(ui.more);
+            wishes = touch.frame(&fingers, &at, &slot_rects, screen_height(), get_time(), context.is_some(), hax.fly);
+            walk = wishes.walk;
+            yaw += wishes.look.x * 3.5 * settings.sens;
+            pitch -= wishes.look.y * 3.0 * settings.sens;
+            jump |= wishes.jump;
+            if wishes.double_jump && !game.survival() {
+                hax.fly = !hax.fly;
             }
-            let ended = matches!(t.phase, TouchPhase::Ended | TouchPhase::Cancelled);
-            jump |= !ended && ui.jump.contains(p);
-            brk_down |= !ended && ui.brk.contains(p);
-            place_down |= !ended && ui.place.contains(p);
-            if let Some((id, origin)) = touch.stick {
-                if id == t.id {
-                    walk = ((p - origin) / (screen_height() * 0.12)).clamp_length_max(1.0);
-                    walk.y = -walk.y;
-                    if ended {
-                        touch.stick = None;
-                    }
+            match wishes.slot_tapped {
+                // Tapping the slot you already hold, or the button after the last one,
+                // opens the inventory.
+                Some(i) if i == 6 || i == selected => {
+                    inventory_open = true;
+                    touch.release();
                 }
+                Some(i) => selected = i,
+                None => {}
             }
-            if let Some((id, last)) = touch.look {
-                if id == t.id {
-                    let d = (p - last) / screen_height();
-                    yaw += d.x * 3.5 * settings.sens;
-                    pitch -= d.y * 3.0 * settings.sens;
-                    touch.look = if ended { None } else { Some((id, p)) };
-                }
+            if let Some(i) = wishes.slot_held.filter(|i| *i < 6 && game.survival()) {
+                let eye = vec3(pos[0], pos[1] + EYE, pos[2]);
+                game.throw(i, false, eye, look_now);
             }
+        } else {
+            touch.release();
         }
 
         // Keyboard and mouse, as bound in the CONTROLS settings tab.
@@ -2052,7 +2118,8 @@ async fn amain() {
         last_mouse = mouse;
         pitch = pitch.clamp(-1.55, 1.55);
         jump |= down(A::Jump);
-        let sneak = down(A::Sneak);
+        // GET OUT on the changing button is a press of SNEAK.
+        let sneak = down(A::Sneak) || wishes.sneak || (wishes.action && context == Some(touch::Context::GetOut));
         brk |= pressed(A::Break);
         place |= pressed(A::Use);
         brk_down |= down(A::Break);
@@ -2180,7 +2247,7 @@ async fn amain() {
             settings.debug = !settings.debug;
         }
         let chatting = online.as_ref().is_some_and(|o| o.typing.is_some());
-        set_grab(&mut grabbed, PC && mode == Mode::Play && !(paused || settings.open || hax.open || inventory_open || game.dead || game.sign_edit.is_some() || chatting));
+        set_grab(&mut grabbed, PC && !touching && mode == Mode::Play && !(paused || settings.open || hax.open || inventory_open || game.dead || game.sign_edit.is_some() || chatting));
 
         prof.mark("input");
         // Time of day
@@ -2400,6 +2467,29 @@ async fn amain() {
         // What the crosshair points at, and where a block would go if it points at nothing.
         let eye = vec3(pos[0], pos[1] + EYE, pos[2]);
         let look = vec3(forward.x * pitch.cos(), pitch.sin(), forward.y * pitch.cos());
+        // A finger on the world aims at what is under it, not at the crosshair.
+        let look = match wishes.tap.or(wishes.hold) {
+            Some(p) => {
+                let screen = vec2(screen_width(), screen_height());
+                let (from, along) = camera_at(&world, eye, look, if game.dead { 0 } else { settings.camera });
+                let mvp = render::view_matrix(from, along, screen, settings.view + 40.0, settings.fov);
+                let ray = ray_through(p, mvp, from, screen);
+                // Seen from outside, reach is still from the player's own eyes.
+                let far = (from - eye).length() + 8.0;
+                let spot = world.raycast(from.to_array(), ray.to_array(), far).map_or(from + ray * far, |h| {
+                    let block = vec3(h.block[0] as f32, h.block[1] as f32, h.block[2] as f32);
+                    let near = |i: usize| ((block[i] - from[i]) / ray[i]).min((block[i] + 1.0 - from[i]) / ray[i]);
+                    let entry = (0..3).filter(|i| ray[*i].abs() > 1e-6).map(near).fold(0.0f32, f32::max);
+                    from + ray * (entry + 0.01)
+                });
+                if settings.camera == 0 {
+                    ray
+                } else {
+                    (spot - eye).normalize_or_zero()
+                }
+            }
+            None => look,
+        };
         let reach = if game.survival() { gameplay::REACH } else { hax.reach() };
         let hit = world.raycast(eye.to_array(), look.to_array(), reach);
         let bridge_cell = if hit.is_none() && settings.bridge != Bridge::Off {
@@ -2425,6 +2515,35 @@ async fn amain() {
             .boat_ray(eye, look, reach)
             .filter(|(_, t)| block_dist.map_or(true, |d| *t < d) && mob_hit.map_or(true, |(_, m)| *t < m))
             .filter(|(i, _)| game.riding != Some(*i));
+        // What the changing button does next frame.
+        let crosshair = wishes.tap.or(wishes.hold).is_none();
+        if touching && crosshair {
+            use items::Thing;
+            let aimed = hit.as_ref().map(|h| world.get(h.block[0], h.block[1], h.block[2]));
+            context = if game.riding.is_some() {
+                Some(touch::Context::GetOut)
+            } else if mob_hit.is_some() || player_hit.is_some() {
+                Some(touch::Context::Attack)
+            } else if boat_hit.is_some() {
+                Some(touch::Context::Board)
+            } else if aimed.is_some_and(|b| b.door().is_some()) {
+                Some(touch::Context::Door)
+            } else if game.survival() && matches!(aimed, Some(Block::Chest | Block::Furnace | Block::CraftingTable)) {
+                Some(touch::Context::Use)
+            } else {
+                match held {
+                    Some(Item::Thing(Thing::Bow)) => Some(touch::Context::Shoot),
+                    Some(it) if game.survival() && survival::food(it).is_some() => Some(touch::Context::Eat),
+                    Some(Item::Block(_) | Item::Thing(Thing::Door | Thing::Sign)) if hit.is_some() || bridge_cell.is_some() => Some(touch::Context::Place),
+                    Some(Item::Thing(Thing::Bucket | Thing::WaterBucket | Thing::LavaBucket | Thing::Boat)) => Some(touch::Context::Use),
+                    Some(Item::Thing(Thing::Armor(..))) if game.survival() => Some(touch::Context::Use),
+                    Some(Item::Thing(Thing::Seeds | Thing::Tool(items::ToolKind::Hoe, _))) if game.survival() && hit.is_some() => Some(touch::Context::Use),
+                    _ => None,
+                }
+            };
+        } else if !touching {
+            context = None;
+        }
         // Pick block: the targeted block's item into the hand.
         if pressed(A::Pick) && !frozen {
             if let Some(h) = &hit {
@@ -2447,6 +2566,27 @@ async fn amain() {
         }
         brk_cd = (brk_cd - dt).max(0.0);
         place_cd = (place_cd - dt).max(0.0);
+        // What the touch controls asked of the world.
+        let at_creature = mob_hit.is_some() || player_hit.is_some();
+        if wishes.tap.is_some() {
+            if at_creature {
+                brk = true;
+            } else {
+                place = true;
+            }
+        }
+        if wishes.hold.is_some() {
+            brk_down = true;
+            brk |= wishes.hold_began;
+        }
+        if wishes.action {
+            match context {
+                Some(touch::Context::Attack) => brk = true,
+                Some(touch::Context::GetOut) | None => {}
+                Some(_) => place = true,
+            }
+        }
+
         // Every fresh press counts as a click: mouse, key or the touch buttons.
         let now = get_time();
         for (times, pressed) in clicks.iter_mut().zip([brk, place]) {
@@ -2466,7 +2606,8 @@ async fn amain() {
         } else if let (true, Some((i, _))) = (place && !frozen, boat_hit) {
             hand.swing(Swing::Place);
             game.riding = Some(i);
-            toast = (format!("{} TO GET OUT", binds.get(A::Sneak).label()), 2.5);
+            let how = if touching { "TAP GET OUT TO LEAVE".to_string() } else { binds.get(A::Sneak).label().to_string() };
+            toast = (if touching { how } else { format!("{how} TO GET OUT") }, 2.5);
         } else if let (true, Some((id, _)), Some(o)) = (brk && !frozen, player_hit, &online) {
             hand.swing(Swing::Break);
             sound::emit(sound::Sfx::Swing, None);
@@ -2579,21 +2720,9 @@ async fn amain() {
         // The view from outside: behind the player or facing them, pulled in from walls.
         // Aiming, breaking and placing stay with the player's own eyes.
         let outside = settings.camera != 0 && !game.dead;
-        let head = eye;
-        let (eye, look) = if outside {
-            let away = if settings.camera == 1 { -look } else { look };
-            let mut far = 0.0f32;
-            while far < 4.0 {
-                let p = head + away * (far + 0.3);
-                if world.solid(p.x.floor() as i32, p.y.floor() as i32, p.z.floor() as i32) {
-                    break;
-                }
-                far += 0.1;
-            }
-            (head + away * far, -away)
-        } else {
-            (eye, look)
-        };
+        // The camera goes by where the player faces, not where a finger is.
+        let facing = vec3(forward.x * pitch.cos(), pitch.sin(), forward.y * pitch.cos());
+        let (eye, look) = camera_at(&world, eye, facing, if outside { settings.camera } else { 0 });
         let mvp = render::view_matrix(eye, look, screen, settings.view + 40.0, settings.fov);
 
         // Sun and moon sit just beyond the furthest terrain but inside the far plane.
@@ -2683,13 +2812,23 @@ async fn amain() {
             draw_line(mx - 10.0, my, mx + 10.0, my, 2.0, WHITE);
             draw_line(mx, my - 10.0, mx, my + 10.0, 2.0, WHITE);
         }
-        // Touch-only buttons; PC uses the mouse and keys instead.
-        let use_text = if game.survival() { "USE" } else { "PLACE" };
-        for (r, text) in if PC || inventory_open || game.dead { vec![] } else { vec![(ui.jump, "JUMP"), (ui.brk, "BREAK"), (ui.place, use_text)] } {
-            draw_rectangle(r.x, r.y, r.w, r.h, Color::new(0.0, 0.0, 0.0, 0.35));
-            let size = (r.h * 0.22) as u16;
-            let m = measure_text(text, None, size, 1.0);
-            draw_text(text, r.x + (r.w - m.width) / 2.0, r.y + r.h / 2.0 + m.height / 2.0, size as f32, WHITE);
+        // The touch controls.
+        if touching && !(inventory_open || game.dead || paused || settings.open || hax.open) {
+            let at = touch::layout(screen.x, screen.y, hotbar_area(&ui), settings.left_handed);
+            let (centre, knob) = touch.stick(&at);
+            draw_circle(centre.x, centre.y, at.radius, Color::new(0.0, 0.0, 0.0, 0.3));
+            draw_circle_lines(centre.x, centre.y, at.radius, 2.0, Color::new(1.0, 1.0, 1.0, 0.5));
+            draw_circle(knob.x, knob.y, at.radius * 0.45, Color::new(1.0, 1.0, 1.0, 0.55));
+            let (up, down) = if hax.fly { ("UP", "DOWN") } else { ("JUMP", "SNEAK") };
+            touch_button(at.jump, up, wishes.jump);
+            touch_button(at.sneak, down, wishes.sneak);
+            if let Some(c) = context {
+                touch_button(at.action, c.label(), wishes.action);
+            }
+            // Where a held finger is breaking.
+            if let Some(p) = wishes.hold {
+                draw_circle_lines(p.x, p.y, screen.y * 0.06, 3.0, Color::new(1.0, 1.0, 1.0, 0.8));
+            }
         }
         // The list may have changed since the ray: the mob could have died from the hit.
         if let Some(m) = mob_hit.and_then(|(i, _)| game.mobs.list.get(i)) {
@@ -2701,7 +2840,7 @@ async fn amain() {
         }
 
         if inventory_open && game.survival() {
-            game.draw_screen(&icons, PC.then(|| mouse_position().into()));
+            game.draw_screen(&icons, (PC && !touching).then(|| mouse_position().into()));
             button(ui.pause, "CLOSE");
         } else if inventory_open {
             draw_rectangle(0.0, 0.0, screen.x, screen.y, Color::new(0.0, 0.0, 0.0, 0.62));
@@ -2739,6 +2878,11 @@ async fn amain() {
                 draw_item(&icons, hotbar[i], Rect::new(r.x + pad, r.y + pad, r.w - pad * 2.0, r.h - pad * 2.0));
             }
             label(hotbar[selected].name(), mx, ui.slots[0].y - screen_height() * 0.015, screen_height() * 0.05, screen_width() * 0.5);
+        }
+
+        if touching && !(inventory_open || game.dead) {
+            draw_rectangle(ui.more.x, ui.more.y, ui.more.w, ui.more.h, Color::new(0.0, 0.0, 0.0, 0.4));
+            label("...", ui.more.x + ui.more.w / 2.0, ui.more.y + ui.more.h * 0.6, ui.more.h * 0.6, ui.more.w);
         }
 
         frame_ms[frame_n % frame_ms.len()] = get_frame_time() * 1000.0;
@@ -2837,8 +2981,9 @@ async fn amain() {
         if hax.keys {
             draw_keys(held_keys, vec2(size, size * (if hax.cps { 3.3 } else { 2.4 })), screen_height() * 0.06);
         }
-        if !PC && !inventory_open && !paused {
+        if touching && !inventory_open && !paused {
             button(ui.pause, "PAUSE");
+            button(view_button(&ui), "VIEW");
         }
         if paused {
             draw_rectangle(0.0, 0.0, screen.x, screen.y, Color::new(0.0, 0.0, 0.0, 0.62));
@@ -2871,7 +3016,7 @@ async fn amain() {
         game.draw_sign_editor(get_time());
         if let Some(o) = &online {
             o.draw_chat(screen);
-            if !PC && !(paused || inventory_open || game.dead || settings.open || hax.open) {
+            if touching && !(paused || inventory_open || game.dead || settings.open || hax.open) {
                 velvet_button(chat_button(&ui), "CHAT");
             }
         }

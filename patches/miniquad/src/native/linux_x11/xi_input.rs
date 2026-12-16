@@ -8,6 +8,33 @@ use super::{
 pub const XIAllDevices: libc::c_int = 0 as libc::c_int;
 pub const XI_RawMotion: libc::c_int = 17 as libc::c_int;
 pub const XI_RawMotionMask: libc::c_int = (1 as libc::c_int) << XI_RawMotion;
+pub const XI_TouchBegin: libc::c_int = 18;
+pub const XI_TouchUpdate: libc::c_int = 19;
+pub const XI_TouchEnd: libc::c_int = 20;
+const XIAllMasterDevices: libc::c_int = 1;
+
+/// The start of Xlib's `XIDeviceEvent`, as far as a touch needs it.
+#[derive(Copy, Clone)]
+#[repr(C)]
+pub struct XIDeviceEvent {
+    pub type_0: libc::c_int,
+    pub serial: libc::c_ulong,
+    pub send_event: libc::c_int,
+    pub display: *mut Display,
+    pub extension: libc::c_int,
+    pub evtype: libc::c_int,
+    pub time: Time,
+    pub deviceid: libc::c_int,
+    pub sourceid: libc::c_int,
+    pub detail: libc::c_int,
+    pub root: Window,
+    pub event: Window,
+    pub child: Window,
+    pub root_x: f64,
+    pub root_y: f64,
+    pub event_x: f64,
+    pub event_y: f64,
+}
 
 #[derive(Copy, Clone)]
 #[repr(C)]
@@ -109,6 +136,43 @@ impl LibXi {
             1 as libc::c_int,
         );
         self.xi_extension_opcode = Some(xi_opcode);
+    }
+
+    /// Asks for the window's touches. The server then sends them as touches instead of
+    /// as a pretend mouse, one finger at a time.
+    pub unsafe fn select_touch(&mut self, display: *mut Display, window: Window) {
+        // Touch events need XInput 2.2. Asking again with the same version is allowed.
+        let (mut major, mut minor) = (2, 3);
+        if self.xi_extension_opcode.is_none()
+            || (self.XIQueryVersion)(display, &mut major, &mut minor) != 0
+            || (major, minor) < (2, 2)
+        {
+            return;
+        }
+        let mut mask = [0u8; 3];
+        for event in [XI_TouchBegin, XI_TouchUpdate, XI_TouchEnd] {
+            mask[event as usize / 8] |= 1 << (event % 8);
+        }
+        let mut masks = XIEventMask {
+            deviceid: XIAllMasterDevices,
+            mask_len: mask.len() as _,
+            mask: mask.as_mut_ptr() as *mut _,
+        };
+        (self.XISelectEvents)(display, window, &mut masks, 1);
+    }
+
+    /// A touch event's finger and where it is in the window.
+    pub unsafe fn read_touch(
+        &mut self,
+        xcookie: &mut libx11::XGenericEventCookie,
+        display: *mut Display,
+    ) -> Option<(u64, f32, f32)> {
+        if (self.XGetEventData)(display, xcookie) == 0 {
+            return None;
+        }
+        let e = std::ptr::read_unaligned(xcookie.data as *const XIDeviceEvent);
+        (self.XFreeEventData)(display, &mut (*xcookie) as *mut _);
+        Some((e.detail as u64, e.event_x as f32, e.event_y as f32))
     }
 
     /// Get mouse delta from XI_RawMotion's event XGenericEventCookie data

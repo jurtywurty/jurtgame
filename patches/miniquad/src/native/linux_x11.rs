@@ -54,6 +54,8 @@ pub struct X11Display {
     update_requested: bool,
     drag_n_drop: drag_n_drop::X11DnD,
     // jurtgame patch: the cursor grab the app asked for, and whether the X server gave it.
+    /// Touch events have been asked for on the window.
+    touch_selected: bool,
     grab_wanted: bool,
     grab_held: bool,
     /// Whether the window has keyboard focus; grabs are only taken while it does.
@@ -62,6 +64,10 @@ pub struct X11Display {
 
 impl X11Display {
     unsafe fn process_event(&mut self, event: &mut XEvent, event_handler: &mut dyn EventHandler) {
+        if !self.touch_selected && self.window != 0 {
+            self.touch_selected = true;
+            self.libxi.select_touch(self.display, self.window);
+        }
         match event.type_0 {
             2 => {
                 let keycode = event.xkey.keycode as libc::c_int;
@@ -262,6 +268,18 @@ impl X11Display {
                 if event.xcookie.evtype == xi_input::XI_RawMotion {
                     let (dx, dy) = self.libxi.read_cookie(&mut event.xcookie, self.display);
                     event_handler.raw_mouse_motion(dx as f32, dy as f32);
+                } else {
+                    let phase = match event.xcookie.evtype {
+                        xi_input::XI_TouchBegin => Some(crate::TouchPhase::Started),
+                        xi_input::XI_TouchUpdate => Some(crate::TouchPhase::Moved),
+                        xi_input::XI_TouchEnd => Some(crate::TouchPhase::Ended),
+                        _ => None,
+                    };
+                    if let Some(phase) = phase {
+                        if let Some((id, x, y)) = self.libxi.read_touch(&mut event.xcookie, self.display) {
+                            event_handler.touch_event(phase, id, x, y);
+                        }
+                    }
                 }
             }
             _ => {}
@@ -723,6 +741,7 @@ where
             cursor_cache: HashMap::new(),
             update_requested: true,
             drag_n_drop: Default::default(),
+            touch_selected: false,
             grab_wanted: false,
             grab_held: false,
             focused: true,

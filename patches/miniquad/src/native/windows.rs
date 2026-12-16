@@ -28,6 +28,12 @@ use winapi::{
 // IME constants
 const GCS_RESULTSTR: DWORD = 0x0800;
 
+/// Whether the mouse message being handled was made up by Windows from a touch, which
+/// arrives as `WM_TOUCH` as well.
+unsafe fn from_touch() -> bool {
+    GetMessageExtraInfo() as usize & 0xFFFF_FF00 == 0xFF51_5700
+}
+
 // IME message constants
 const WM_IME_SETCONTEXT: UINT = 0x0281;
 const WM_IME_NOTIFY: UINT = 0x0282;
@@ -396,6 +402,44 @@ unsafe extern "system" fn win32_wndproc(
     let event_handler = payload.event_handler.as_mut().unwrap();
 
     match umsg {
+        WM_MOUSEMOVE | WM_LBUTTONDOWN | WM_LBUTTONUP | WM_RBUTTONDOWN | WM_RBUTTONUP
+            if from_touch() =>
+        {
+            return 0;
+        }
+        WM_TOUCH => {
+            let mut inputs: [TOUCHINPUT; 10] = std::mem::zeroed();
+            let count = (LOWORD(wparam as _) as usize).min(inputs.len()) as UINT;
+            let handle = lparam as HTOUCHINPUT;
+            if GetTouchInputInfo(
+                handle,
+                count,
+                inputs.as_mut_ptr(),
+                std::mem::size_of::<TOUCHINPUT>() as _,
+            ) != 0
+            {
+                for t in &inputs[..count as usize] {
+                    // Given in hundredths of a screen pixel.
+                    let mut at = POINT {
+                        x: t.x / 100,
+                        y: t.y / 100,
+                    };
+                    ScreenToClient(hwnd, &mut at);
+                    let phase = if t.dwFlags & TOUCHEVENTF_DOWN != 0 {
+                        crate::TouchPhase::Started
+                    } else if t.dwFlags & TOUCHEVENTF_UP != 0 {
+                        crate::TouchPhase::Ended
+                    } else {
+                        crate::TouchPhase::Moved
+                    };
+                    let x = at.x as f32 * payload.mouse_scale;
+                    let y = at.y as f32 * payload.mouse_scale;
+                    event_handler.touch_event(phase, t.dwID as u64, x, y);
+                }
+                CloseTouchInputHandle(handle);
+                return 0;
+            }
+        }
         WM_CLOSE => {
             let mut d = crate::native_display().lock().unwrap();
             // only give user a chance to intervene when sapp_quit() wasn't already called
@@ -1219,6 +1263,8 @@ where
 
         // IMPORTANT: Show window AFTER WGL context is created
         // This ensures IME initializes correctly when window gains focus
+        // Fingers as touches, without the delay for telling a swipe from a press.
+        RegisterTouchWindow(wnd, TWF_WANTPALM);
         ShowWindow(wnd, SW_SHOW);
 
         // Register for raw mouse input (needed for raw_mouse_motion event)
